@@ -12,10 +12,14 @@ from datetime import datetime, timedelta
 from flask import Flask, abort, jsonify, render_template, request
 
 import benchmark_arvores
+import curriculo
 import dados
 from busca import Base
 from dados import cpf_valido, eh_formando, semestre_cursando, so_digitos
 from fila import ErroFila, FilaTurma
+from fluxo import LIMITE_MAX, LIMITE_MIN, LIMITE_PADRAO, ErroFluxo, Fluxo
+from grafos import encontrar_ciclo
+from historico import Historicos, periodo, periodo_texto
 from matricula import CRITERIOS, montar_candidatos, processar_turma
 from ordenacao import ALGORITMOS, Metricas, merge_sort, ordenar
 
@@ -26,6 +30,8 @@ LIMITE_CORRIDA = 40  # acima disso não cabe na tela nem dá pra acompanhar a an
 
 app = Flask(__name__)
 trava = threading.Lock()
+FLUXO = Fluxo()                  # grafo de pré-requisitos de Engenharia de Software
+HISTORICOS = Historicos(FLUXO)   # histórico simulado de cada aluno do curso
 
 
 class Estado:
@@ -60,7 +66,7 @@ def carregar():
         pedidos = dados.carregar_pedidos()
         eventos = dados.carregar_eventos()
     else:
-        pedidos = dados.gerar_pedidos(alunos, turmas)
+        pedidos = dados.gerar_pedidos(alunos, turmas, pode_pedir=pode_pedir)
         dados.salvar_pedidos(pedidos)
         eventos = []
         dados.salvar_eventos(eventos)
@@ -90,9 +96,32 @@ def montar_filas():
             pass  # evento que não faz mais sentido (ex.: aluno removido da base)
 
 
+def pode_pedir(aluno, codigo):
+    """Aluno de Engenharia de Software só pede o que o fluxo libera. Os de
+    outros cursos pegam a disciplina como módulo livre (sem conferir)."""
+    if not HISTORICOS.do_curso(aluno) or codigo not in FLUXO.info:
+        return True
+    return FLUXO.pode_cursar(codigo, HISTORICOS.aprovadas(aluno))
+
+
+def conferir_pre_requisitos(matricula, codigo):
+    aluno = Estado.base.por_matricula(matricula)[0]
+    if aluno is None or pode_pedir(aluno, codigo):
+        return
+    aprovadas = HISTORICOS.aprovadas(aluno)
+    if codigo in aprovadas:
+        raise ErroFila(f"{aluno['nome']} já foi aprovado em {FLUXO.nome(codigo)}.")
+    falta = FLUXO.faltando(codigo, aprovadas)
+    partes = [f"{FLUXO.nome(c)} ({c})" for c in falta["disciplinas"]]
+    if falta["creditos"]:
+        partes.append(f"mais {falta['creditos']} créditos aprovados")
+    raise ErroFila("Falta pré-requisito: " + ", ".join(partes) + ".")
+
+
 def aplicar_evento(evento):
     fila = Estado.filas[evento["turma"]]
     if evento["tipo"] == "pedido":
+        conferir_pre_requisitos(evento["matricula"], evento["turma"])
         # id bem alto pra nunca empatar com um pedido do período
         pedido = {"id": 10**9 + evento["id"], "matricula": evento["matricula"],
                   "timestamp": evento["timestamp"]}
@@ -188,6 +217,13 @@ def pagina_arvores():
                            limite_bst=benchmark_arvores.LIMITE_BST_DEGENERADA)
 
 
+@app.route("/fluxo")
+def pagina_fluxo():
+    return render_template("fluxo.html", ativo="fluxo", limite_padrao=LIMITE_PADRAO,
+                           limite_min=LIMITE_MIN, limite_max=LIMITE_MAX,
+                           exemplo=dados.ALUNOS_FIXOS[0]["matricula"])
+
+
 @app.route("/corrida")
 def pagina_corrida():
     return render_template("corrida.html", ativo="corrida", algoritmos=ALGORITMOS,
@@ -235,6 +271,7 @@ def api_buscar_aluno():
         "aluno": aluno_json(aluno),
         "comparacoes": custo,
         "solicitacoes": solicitacoes_do_aluno(aluno["matricula"]),
+        "fluxo": resumo_fluxo(aluno),
     })
 
 
@@ -304,7 +341,8 @@ def api_fila_acao(codigo, acao):
 @app.post("/api/pedidos/simular")
 def api_simular_periodo():
     with trava:
-        Estado.pedidos = dados.gerar_pedidos(Estado.base.alunos(), Estado.turmas)
+        Estado.pedidos = dados.gerar_pedidos(Estado.base.alunos(), Estado.turmas,
+                                             pode_pedir=pode_pedir)
         dados.salvar_pedidos(Estado.pedidos)
         recomecar_filas()
     return jsonify({"pedidos": len(Estado.pedidos)})
@@ -321,7 +359,7 @@ def api_gerar_base():
         alunos = dados.gerar_alunos(qtd)
         dados.salvar_alunos(alunos)
         Estado.base = Base(alunos)
-        Estado.pedidos = dados.gerar_pedidos(alunos, Estado.turmas)
+        Estado.pedidos = dados.gerar_pedidos(alunos, Estado.turmas, pode_pedir=pode_pedir)
         dados.salvar_pedidos(Estado.pedidos)
         recomecar_filas()
         Estado.carregado_em = time.perf_counter() - inicio
@@ -468,6 +506,167 @@ def api_benchmark_arvores():
     r = benchmark_arvores.rodar(matriculas, n, ordem)
     r["tempo_total_ms"] = round((time.perf_counter() - inicio) * 1000)
     return jsonify(r)
+
+
+# ---- fluxo do curso (grafo de pré-requisitos) ----
+
+def disciplina_json(codigo):
+    return {**FLUXO.info[codigo], "pre": FLUXO.pre_requisitos(codigo),
+            "creditos_minimos": FLUXO.minimos.get(codigo, 0),
+            "altura": FLUXO.altura[codigo]}
+
+
+def plano_json(plano):
+    """Semestres do plano com o período de cada um (começa no atual)."""
+    return [{
+        "periodo": periodo_texto(periodo(dados.ANO_ATUAL, dados.SEMESTRE_ATUAL, i)),
+        "disciplinas": sem,
+        "creditos": FLUXO.creditos(sem),
+    } for i, sem in enumerate(plano["semestres"])]
+
+
+def formatura(plano):
+    if not plano["semestres"]:
+        return None
+    return periodo_texto(periodo(dados.ANO_ATUAL, dados.SEMESTRE_ATUAL,
+                                 len(plano["semestres"]) - 1))
+
+
+def resumo_fluxo(aluno):
+    h = HISTORICOS.de(aluno)
+    if h is None:
+        return None
+    plano = FLUXO.planejar(h["aprovadas"])
+    return {
+        "creditos": h["creditos"],
+        "total": FLUXO.total_creditos,
+        "liberadas": len(FLUXO.liberadas(h["aprovadas"])),
+        "formatura": formatura(plano),
+        "semestres_restantes": len(plano["semestres"]),
+    }
+
+
+def ler_limite():
+    try:
+        return int(request.args.get("limite", LIMITE_PADRAO))
+    except ValueError:
+        return LIMITE_PADRAO
+
+
+@app.get("/api/fluxo")
+def api_fluxo():
+    """O grafo inteiro: disciplinas (vértices), pré-requisitos (arestas) e o
+    caminho crítico do curso do zero."""
+    caminho = caminho_do_zero(FLUXO)
+    return jsonify({
+        "curso": dados.CURSO_FLUXO,
+        "total_creditos": FLUXO.total_creditos,
+        "disciplinas": [disciplina_json(c) for c in FLUXO.info],
+        "arestas": [[u, v] for u, v, _ in FLUXO.grafo.arestas()],
+        "caminho_critico": caminho,
+    })
+
+
+@app.get("/api/fluxo/aluno/<matricula>")
+def api_fluxo_aluno(matricula):
+    """Situação do aluno no fluxo e o plano até a formatura.
+
+    ?limite=28            créditos por semestre
+    ?reprovar=FGA0030,... simula reprovar essas no período atual"""
+    aluno = Estado.base.por_matricula(so_digitos(matricula))[0]
+    if aluno is None:
+        return jsonify({"erro": "Aluno não encontrado."}), 404
+    h = HISTORICOS.de(aluno)
+    if h is None:
+        return jsonify({"erro": f"{aluno['nome']} é de {aluno['curso']}: "
+                                f"só {dados.CURSO_FLUXO} tem fluxo cadastrado.",
+                        "aluno": aluno_json(aluno)}), 400
+    limite = ler_limite()
+    reprovar = [c for c in request.args.get("reprovar", "").split(",") if c in FLUXO.info]
+    aprovadas = h["aprovadas"]
+    try:
+        FLUXO.grafo.metricas.zerar()
+        base = FLUXO.planejar(aprovadas, limite)
+        custo = FLUXO.grafo.metricas.como_dict()
+        simulado = FLUXO.planejar(aprovadas, limite, reprovar=reprovar) if reprovar else None
+    except ErroFluxo as erro:
+        return jsonify({"erro": str(erro)}), 400
+
+    liberadas = set(FLUXO.liberadas(aprovadas))
+    situacao = {}
+    for c in FLUXO.info:
+        if c in aprovadas:
+            situacao[c] = "aprovada"
+        elif c in liberadas:
+            situacao[c] = "liberada"
+        else:
+            situacao[c] = "bloqueada"
+    pedidos = {s["turma"]["codigo"]: {k: v for k, v in s.items() if k != "turma"}
+               for s in solicitacoes_do_aluno(aluno["matricula"])}
+    plano = simulado or base
+    return jsonify({
+        "aluno": aluno_json(aluno),
+        "creditos": h["creditos"],
+        "total_creditos": FLUXO.total_creditos,
+        "historico": h["registros"],
+        "situacao": situacao,
+        "pedidos": pedidos,
+        "limite": limite,
+        "reprovar": reprovar,
+        "plano": plano_json(plano),
+        "travadas": plano["travadas"],
+        "caminho_critico": plano["caminho_critico"],
+        "folga": plano["folga"],
+        "minimo_semestres": plano["minimo_semestres"],
+        "formatura": formatura(plano),
+        "formatura_sem_reprovar": formatura(base),
+        "custo": custo,
+    })
+
+
+@app.get("/api/fluxo/disciplina/<codigo>")
+def api_fluxo_disciplina(codigo):
+    """BFS para frente (o que depende) e para trás (o que vem antes)."""
+    if codigo not in FLUXO.info:
+        abort(404, "Disciplina não está no fluxo")
+    FLUXO.grafo.metricas.zerar()
+    dependentes = FLUXO.dependentes(codigo)
+    ida = FLUXO.grafo.metricas.como_dict()
+    FLUXO.grafo.metricas.zerar()
+    requisitos = FLUXO.requisitos(codigo)
+    volta = FLUXO.grafo.metricas.como_dict()
+    return jsonify({
+        "disciplina": disciplina_json(codigo),
+        "dependentes": dependentes,
+        "requisitos": requisitos,
+        "custo": {"dependentes": ida, "requisitos": volta},
+    })
+
+
+@app.get("/api/fluxo/testar-pre-requisito")
+def api_testar_pre_requisito():
+    """"E se a disciplina `para` passasse a exigir `de`?" Monta o fluxo de novo
+    com essa aresta a mais e roda a DFS procurando ciclo."""
+    de, para = request.args.get("de", ""), request.args.get("para", "")
+    if de not in FLUXO.info or para not in FLUXO.info:
+        return jsonify({"erro": "Escolha duas disciplinas do fluxo."}), 400
+    disciplinas = [(c, n, cr, s, t, pre + [de] if c == para and de not in pre else pre)
+                   for c, n, cr, s, t, pre in curriculo.DISCIPLINAS]
+    try:
+        novo = Fluxo(disciplinas)
+    except ErroFluxo:
+        g = FLUXO.grafo.subgrafo(FLUXO.info)
+        g.adicionar_aresta(de, para)
+        ciclo = encontrar_ciclo(g)
+        return jsonify({"valido": False, "ciclo": ciclo,
+                        "custo": g.metricas.como_dict()})
+    return jsonify({"valido": True, "minimo_semestres": len(caminho_do_zero(novo)),
+                    "minimo_atual": len(caminho_do_zero(FLUXO)),
+                    "custo": novo.grafo.metricas.como_dict()})
+
+
+def caminho_do_zero(fluxo):
+    return fluxo.planejar(set())["caminho_critico"]
 
 
 carregar()
