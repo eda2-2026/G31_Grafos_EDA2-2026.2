@@ -1,0 +1,360 @@
+{% extends "base.html" %}
+{% block titulo %}Fluxo do curso · SIGAA Pokémon{% endblock %}
+{% block conteudo %}
+<h1 class="text-2xl font-extrabold tracking-tight text-sigaa-900">Fluxo de Engenharia de Software</h1>
+<p class="mt-1 max-w-3xl text-sm text-slate-500">
+  O fluxograma é um <b>grafo dirigido</b>: cada disciplina é um vértice e cada seta A → B quer dizer
+  "A é pré-requisito de B". Em cima dele, o sistema responde o que o aluno pode cursar, o que trava se ele
+  reprovar e quando, no mínimo, ele se forma.
+</p>
+
+<form id="form" class="cartao mt-6 grid gap-4 p-5 sm:grid-cols-[1fr_auto_auto] sm:items-end">
+  <label class="block"><span class="rotulo">Matrícula do aluno</span>
+    <input id="matricula" class="campo mt-1 font-mono" value="{{ exemplo }}" inputmode="numeric" autocomplete="off">
+  </label>
+  <label class="block"><span class="rotulo">Créditos por semestre</span>
+    <select id="limite" class="campo mt-1">
+      {% for c in range(limite_min, limite_max + 1, 2) %}
+        <option value="{{ c }}" {{ 'selected' if c == limite_padrao }}>até {{ c }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <button class="botao">Ver fluxo</button>
+</form>
+
+<div id="aluno" class="mt-6"></div>
+
+<section class="cartao mt-6 p-5">
+  <div class="flex flex-wrap items-baseline justify-between gap-2">
+    <h2 class="font-bold text-sigaa-900">Fluxograma</h2>
+    <span class="text-xs text-slate-400">clique numa disciplina para ver o que ela trava</span>
+  </div>
+  <div class="mt-3 flex flex-wrap gap-x-5 gap-y-2 text-xs text-slate-600">
+    <span class="flex items-center gap-1.5"><span class="h-3 w-3 rounded bg-emerald-100 ring-1 ring-emerald-400"></span>Aprovada</span>
+    <span class="flex items-center gap-1.5"><span class="h-3 w-3 rounded bg-white ring-2 ring-sigaa-500"></span>Pode cursar agora</span>
+    <span class="flex items-center gap-1.5"><span class="h-3 w-3 rounded bg-slate-100 ring-1 ring-slate-300"></span>Falta pré-requisito</span>
+    <span class="flex items-center gap-1.5"><span class="h-3 w-3 rounded bg-white ring-2 ring-poke-500"></span>Caminho crítico (não pode atrasar)</span>
+  </div>
+  <div class="mt-4 overflow-x-auto">
+    <div id="grafo" class="relative" style="min-width: 1066px"></div>
+  </div>
+  <div id="detalhe" class="mt-4"></div>
+</section>
+
+<div class="mt-6 grid gap-6 lg:grid-cols-[2fr_1fr]">
+  <section class="cartao p-5">
+    <h2 class="font-bold text-sigaa-900">Plano até a formatura</h2>
+    <p class="mt-1 text-xs text-slate-500">
+      Ordenação topológica (Kahn), um semestre por vez. Em cada semestre, uma mochila (programação dinâmica)
+      escolhe primeiro as disciplinas que seguram cadeias longas e depois completa os créditos.
+    </p>
+    <div id="plano" class="mt-4"></div>
+  </section>
+  <section class="cartao p-5">
+    <h2 class="font-bold text-sigaa-900">Caminho crítico</h2>
+    <p class="mt-1 text-xs text-slate-500">
+      O maior caminho no grafo do que falta. Cada disciplina dele leva um semestre e uma depende da
+      anterior, então ninguém forma em menos semestres que isso.
+    </p>
+    <div id="critico" class="mt-4"></div>
+  </section>
+</div>
+
+<section class="cartao mt-6 p-5">
+  <h2 class="font-bold text-sigaa-900">Cadastrar pré-requisito</h2>
+  <p class="mt-1 max-w-3xl text-xs text-slate-500">
+    Antes de aceitar uma seta nova, o sistema procura ciclo com uma DFS de 3 cores. Se A exigir B e B exigir A,
+    ninguém consegue cursar nenhuma das duas.
+  </p>
+  <form id="form-ciclo" class="mt-4 grid gap-3 sm:grid-cols-[1fr_auto_1fr_auto] sm:items-end">
+    <label class="block"><span class="rotulo">Disciplina</span><select id="para" class="campo mt-1"></select></label>
+    <span class="pb-2.5 text-center text-sm text-slate-500">passa a exigir</span>
+    <label class="block"><span class="rotulo">Pré-requisito</span><select id="de" class="campo mt-1"></select></label>
+    <button class="botao-sec">Testar</button>
+  </form>
+  <div id="ciclo" class="mt-4"></div>
+</section>
+
+<section class="cartao mt-6 overflow-hidden">
+  <button id="abrir-historico" class="flex w-full items-center justify-between px-5 py-4 text-left">
+    <h2 class="font-bold text-sigaa-900">Histórico escolar</h2>
+    <span id="seta-historico" class="text-slate-400">▸</span>
+  </button>
+  <div id="historico" class="hidden border-t border-slate-100"></div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const BOX_W = 94, BOX_H = 76, COL_GAP = 14, ROW_GAP = 10, TOPO = 24;
+
+const estado = { curso: null, aluno: null, reprovar: new Set(), selecionada: null, bfs: null };
+const $ = id => document.getElementById(id);
+
+function nomeCurto(d) { return d.tipo === 'optativa' && d.codigo.startsWith('OPT') ? 'Optativa' : d.nome; }
+
+function posicoes() {
+  const porSemestre = {};
+  const pos = {};
+  for (const d of estado.curso.disciplinas) {
+    const linha = (porSemestre[d.semestre] = (porSemestre[d.semestre] || 0) + 1) - 1;
+    pos[d.codigo] = { x: (d.semestre - 1) * (BOX_W + COL_GAP), y: TOPO + linha * (BOX_H + ROW_GAP) };
+  }
+  const linhas = Math.max(...Object.values(porSemestre));
+  return { pos, largura: 10 * (BOX_W + COL_GAP) - COL_GAP, altura: TOPO + linhas * (BOX_H + ROW_GAP) };
+}
+
+function semestreDoPlano() {
+  const mapa = {};
+  (estado.aluno?.plano || []).forEach((s, i) => s.disciplinas.forEach(c => (mapa[c] = s.periodo)));
+  return mapa;
+}
+
+function desenharGrafo() {
+  const { pos, largura, altura } = posicoes();
+  const a = estado.aluno;
+  const noPlano = semestreDoPlano();
+  const bfs = estado.bfs;
+  const sel = estado.selecionada;
+  const destaque = c => !bfs || c === sel || c in bfs.dependentes || c in bfs.requisitos;
+
+  const setas = estado.curso.arestas.map(([u, v]) => {
+    const p = pos[u], q = pos[v];
+    const x1 = p.x + BOX_W, y1 = p.y + BOX_H / 2, x2 = q.x, y2 = q.y + BOX_H / 2;
+    const meio = (x1 + x2) / 2;
+    let cor = '#94a3b8', w = 1.2, op = bfs ? 0.15 : 0.55;
+    if (bfs && (u === sel || u in bfs.dependentes) && (v in bfs.dependentes)) { cor = '#e3350d'; w = 2; op = 1; }
+    if (bfs && (v === sel || v in bfs.requisitos) && (u in bfs.requisitos)) { cor = '#2f5d99'; w = 2; op = 1; }
+    return `<path d="M${x1},${y1} C${meio},${y1} ${meio},${y2} ${x2 - 4},${y2}" fill="none" stroke="${cor}"
+              stroke-width="${w}" opacity="${op}" marker-end="url(#ponta-${cor.slice(1)})"/>`;
+  }).join('');
+
+  const cabecalhos = Array.from({ length: 10 }, (_, i) =>
+    `<div class="absolute text-center text-[11px] font-semibold uppercase tracking-wide text-slate-400"
+          style="left:${i * (BOX_W + COL_GAP)}px; width:${BOX_W}px; top:0">${i + 1}º sem</div>`).join('');
+
+  const caixas = estado.curso.disciplinas.map(d => {
+    const p = pos[d.codigo];
+    const sit = a ? a.situacao[d.codigo] : 'liberada';
+    const critica = a && a.caminho_critico.includes(d.codigo);
+    const reprovar = estado.reprovar.has(d.codigo);
+    let cls = 'bg-white ring-1 ring-slate-300 text-slate-700';
+    if (sit === 'aprovada') cls = 'bg-emerald-50 ring-1 ring-emerald-300 text-emerald-900';
+    else if (sit === 'liberada') cls = 'bg-white ring-2 ring-sigaa-500 text-slate-800';
+    else cls = 'bg-slate-100 ring-1 ring-slate-300 text-slate-500';
+    if (critica) cls = cls.replace(/ring-\S+-\d+/, 'ring-poke-500').replace('ring-1', 'ring-2');
+    if (reprovar) cls = 'bg-poke-500/10 ring-2 ring-poke-500 text-poke-600';
+    const op = destaque(d.codigo) ? '' : 'opacity-25';
+    const marca = d.codigo === sel ? 'outline outline-2 outline-offset-2 outline-sigaa-800' : '';
+    let rodape = `${d.creditos} cr`;
+    if (sit === 'aprovada') rodape = '✓ aprovada';
+    else if (reprovar) rodape = '✗ reprova agora';
+    else if (noPlano[d.codigo]) rodape = `plano: ${noPlano[d.codigo]}`;
+    const pedido = a && a.pedidos[d.codigo];
+    let selo = '';
+    if (pedido) {
+      const txt = pedido.status === 'espera' ? `${pedido.posicao}º na fila` : pedido.status;
+      selo = `<span class="absolute -top-2 right-1 rounded-full bg-sigaa-700 px-1.5 py-px text-[9px] font-semibold text-white">${esc(txt)}</span>`;
+    }
+    let dist = '';
+    if (bfs && d.codigo in bfs.dependentes) dist = `<span class="absolute -left-2 -top-2 grid h-5 w-5 place-items-center rounded-full bg-poke-500 text-[10px] font-bold text-white">${bfs.dependentes[d.codigo]}</span>`;
+    if (bfs && d.codigo in bfs.requisitos) dist = `<span class="absolute -left-2 -top-2 grid h-5 w-5 place-items-center rounded-full bg-sigaa-500 text-[10px] font-bold text-white">${bfs.requisitos[d.codigo]}</span>`;
+    return `<button data-codigo="${d.codigo}" title="${esc(d.nome)}"
+        class="absolute flex flex-col rounded-lg px-1.5 py-1 text-left transition hover:shadow-md ${cls} ${op} ${marca}"
+        style="left:${p.x}px; top:${p.y}px; width:${BOX_W}px; height:${BOX_H}px">
+        ${selo}${dist}
+        <span class="font-mono text-[10px] font-semibold opacity-70">${d.codigo.startsWith('OPT') ? '&nbsp;' : d.codigo}</span>
+        <span class="line-clamp-3 text-[9.5px] font-semibold leading-[1.15]">${esc(nomeCurto(d))}</span>
+        <span class="mt-auto text-[9.5px] opacity-80">${esc(rodape)}</span>
+      </button>`;
+  }).join('');
+
+  const marcadores = ['94a3b8', 'e3350d', '2f5d99'].map(c =>
+    `<marker id="ponta-${c}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+       <path d="M0,0 L8,4 L0,8 z" fill="#${c}"/></marker>`).join('');
+
+  $('grafo').style.height = altura + 'px';
+  $('grafo').style.width = largura + 'px';
+  $('grafo').innerHTML = `
+    <svg class="absolute inset-0" width="${largura}" height="${altura}"><defs>${marcadores}</defs>${setas}</svg>
+    ${cabecalhos}${caixas}`;
+  $('grafo').querySelectorAll('[data-codigo]').forEach(b => b.addEventListener('click', () => selecionar(b.dataset.codigo)));
+}
+
+async function selecionar(codigo) {
+  if (estado.selecionada === codigo) {
+    estado.selecionada = null; estado.bfs = null;
+    $('detalhe').innerHTML = '';
+    return desenharGrafo();
+  }
+  const r = await api(`/api/fluxo/disciplina/${codigo}`);
+  estado.selecionada = codigo;
+  estado.bfs = r;
+  desenharGrafo();
+  desenharDetalhe();
+}
+
+function listaDisciplinas(mapa, cor) {
+  const porNivel = {};
+  Object.entries(mapa).forEach(([c, n]) => (porNivel[n] = porNivel[n] || []).push(c));
+  const info = Object.fromEntries(estado.curso.disciplinas.map(d => [d.codigo, d]));
+  return Object.keys(porNivel).sort((a, b) => a - b).map(n => `
+    <div class="flex gap-2 py-0.5"><span class="w-16 shrink-0 text-xs text-slate-400">${n} passo${n > 1 ? 's' : ''}</span>
+      <div class="flex flex-wrap gap-1">${porNivel[n].map(c => `<span class="rounded-md ${cor} px-1.5 py-0.5 text-xs">${esc(nomeCurto(info[c]))}</span>`).join('')}</div>
+    </div>`).join('') || '<p class="text-xs text-slate-400">nenhuma</p>';
+}
+
+function desenharDetalhe() {
+  const r = estado.bfs;
+  if (!r) return ($('detalhe').innerHTML = '');
+  const d = r.disciplina;
+  const a = estado.aluno;
+  const sit = a?.situacao[d.codigo];
+  const qtd = Object.keys(r.dependentes).length;
+  const podeSimular = a && sit === 'liberada';
+  const simulando = estado.reprovar.has(d.codigo);
+  $('detalhe').innerHTML = `
+    <div class="fade-in grid gap-4 rounded-xl bg-slate-50 p-4 ring-1 ring-slate-200 md:grid-cols-2">
+      <div class="md:col-span-2 flex flex-wrap items-start justify-between gap-3">
+        <div>
+          <div class="font-mono text-xs text-slate-500">${d.codigo.startsWith('OPT') ? 'optativa' : d.codigo} · ${d.creditos} créditos · ${d.semestre}º semestre no fluxo
+            ${d.creditos_minimos ? ` · exige ${d.creditos_minimos} créditos aprovados` : ''}</div>
+          <div class="text-lg font-bold text-sigaa-900">${esc(d.nome)}</div>
+        </div>
+        ${podeSimular || simulando ? `<button id="simular" class="${simulando ? 'botao-sec' : 'botao !bg-poke-500 hover:!bg-poke-600'}">
+            ${simulando ? 'Desfazer simulação' : 'E se eu reprovar agora?'}</button>` : ''}
+      </div>
+      <div>
+        <div class="rotulo text-poke-600">Se reprovar, trava ${qtd} disciplina${qtd === 1 ? '' : 's'}</div>
+        <p class="mb-2 text-[11px] text-slate-400">BFS para frente: ${r.custo.dependentes.vertices} vértices, ${r.custo.dependentes.arestas} arestas olhadas</p>
+        ${listaDisciplinas(r.dependentes, 'bg-poke-500/10 text-poke-600')}
+      </div>
+      <div>
+        <div class="rotulo text-sigaa-600">Precisa antes</div>
+        <p class="mb-2 text-[11px] text-slate-400">BFS para trás (pelos predecessores): ${r.custo.requisitos.vertices} vértices, ${r.custo.requisitos.arestas} arestas</p>
+        ${listaDisciplinas(r.requisitos, 'bg-sigaa-50 text-sigaa-700')}
+      </div>
+    </div>`;
+  $('simular')?.addEventListener('click', () => {
+    simulando ? estado.reprovar.delete(d.codigo) : estado.reprovar.add(d.codigo);
+    carregarAluno();
+  });
+}
+
+function desenharAluno() {
+  const a = estado.aluno;
+  const al = a.aluno;
+  const pct = Math.round(a.creditos / a.total_creditos * 100);
+  const mudou = a.formatura !== a.formatura_sem_reprovar;
+  const nomes = Object.fromEntries(estado.curso.disciplinas.map(d => [d.codigo, d.nome]));
+  $('aluno').innerHTML = `
+    <div class="cartao fade-in grid gap-5 p-5 md:grid-cols-[auto_1fr_auto] md:items-center">
+      <img src="${artwork(al)}" class="h-20 w-20 object-contain" alt="">
+      <div>
+        <div class="text-lg font-bold text-sigaa-900">${esc(al.nome)}</div>
+        <div class="text-sm text-slate-500"><span class="font-mono">${al.matricula}</span> · ${al.semestre}º semestre · IRA ${ira(al.ira)}</div>
+        <div class="mt-3 h-2.5 overflow-hidden rounded-full bg-slate-100"><div class="h-full rounded-full bg-emerald-500" style="width:${pct}%"></div></div>
+        <div class="mt-1 text-xs text-slate-500"><b class="text-slate-700">${a.creditos}</b> de ${a.total_creditos} créditos (${pct}%) ·
+          ${Object.values(a.situacao).filter(s => s === 'liberada').length} disciplinas liberadas agora</div>
+      </div>
+      <div class="rounded-xl ${mudou ? 'bg-poke-500/10 ring-1 ring-poke-500/40' : 'bg-sigaa-50'} px-5 py-3 text-center">
+        <div class="rotulo">Formatura prevista</div>
+        ${mudou ? `<div class="text-sm text-slate-400 line-through">${a.formatura_sem_reprovar}</div>` : ''}
+        <div class="text-3xl font-extrabold ${mudou ? 'text-poke-600' : 'text-sigaa-800'}">${a.formatura || '—'}</div>
+        ${mudou ? `<div class="text-xs text-poke-600">reprovando em ${a.reprovar.map(c => esc(nomes[c])).join(', ')}</div>` : ''}
+      </div>
+    </div>`;
+
+  const crit = a.caminho_critico;
+  const cadeia = crit.map(c => `<span class="rounded-md bg-poke-500/10 px-2 py-1 text-xs font-medium text-poke-600">${esc(nomes[c])}</span>`)
+    .join('<span class="text-slate-400">→</span>');
+  $('critico').innerHTML = `
+    <div class="text-3xl font-extrabold text-sigaa-900">${a.minimo_semestres} <span class="text-base font-semibold text-slate-500">semestre${a.minimo_semestres === 1 ? '' : 's'}</span></div>
+    <div class="mt-3 flex flex-wrap items-center gap-1.5">${cadeia || '<span class="text-sm text-slate-400">nada falta</span>'}</div>
+    <p class="mt-4 text-xs text-slate-500">Pelos créditos: ${a.total_creditos - a.creditos} restantes ÷ ${a.limite} por semestre
+      = no mínimo <b>${Math.ceil((a.total_creditos - a.creditos) / a.limite)}</b>. O plano não pode ser menor que nenhum dos dois.</p>`;
+
+  const custo = `${a.custo.vertices} vértices e ${a.custo.arestas} arestas visitados`;
+  $('plano').innerHTML = (a.plano.length ? `<div class="grid gap-3 sm:grid-cols-2 xl:grid-cols-3">${a.plano.map((s, i) => `
+      <div class="rounded-xl ring-1 ring-slate-200 p-3 ${i === 0 ? 'bg-sigaa-50/60' : ''}">
+        <div class="flex items-baseline justify-between"><span class="font-bold text-sigaa-900">${s.periodo}</span>
+          <span class="text-xs text-slate-500">${s.creditos} / ${a.limite} cr</span></div>
+        ${i === 0 && a.reprovar.length ? `<div class="mt-1 text-[11px] text-poke-600">+ reprova: ${a.reprovar.map(c => esc(nomes[c])).join(', ')}</div>` : ''}
+        <ul class="mt-2 space-y-1">${s.disciplinas.map(c => `<li class="flex items-center gap-1.5 text-xs">
+          <span class="h-1.5 w-1.5 shrink-0 rounded-full ${a.caminho_critico.includes(c) ? 'bg-poke-500' : 'bg-slate-300'}"></span>
+          ${esc(c.startsWith('OPT') ? 'Optativa' : nomes[c])}</li>`).join('') || '<li class="text-xs text-slate-400">(só a reprovação)</li>'}</ul>
+      </div>`).join('')}</div>` : '<p class="text-sm text-emerald-600">Já cumpriu todo o fluxo.</p>') +
+    (a.travadas.length ? `<p class="mt-3 text-xs text-poke-600">Não dá para planejar: ${a.travadas.map(c => esc(nomes[c])).join(', ')}</p>` : '') +
+    `<p class="mt-3 text-[11px] text-slate-400">Plano montado com ${custo}.</p>`;
+
+  const porPeriodo = {};
+  a.historico.forEach(r => (porPeriodo[r.periodo] = porPeriodo[r.periodo] || []).push(r));
+  $('historico').innerHTML = `<div class="grid gap-4 p-5 sm:grid-cols-2 lg:grid-cols-4">${Object.entries(porPeriodo).map(([p, rs]) => `
+    <div><div class="font-bold text-sigaa-900">${p}</div><ul class="mt-1 space-y-0.5">${rs.map(r => `
+      <li class="flex justify-between gap-2 text-xs"><span class="truncate">${esc(r.codigo.startsWith('OPT') ? 'Optativa' : nomes[r.codigo])}</span>
+        <span class="font-mono font-semibold ${r.aprovado ? 'text-emerald-600' : 'text-poke-600'}">${r.mencao}</span></li>`).join('')}</ul></div>`).join('')
+    || '<p class="text-sm text-slate-400">Primeiro semestre: ainda não tem histórico.</p>'}</div>`;
+}
+
+async function carregarAluno() {
+  const m = $('matricula').value.trim();
+  const params = new URLSearchParams({ limite: $('limite').value });
+  if (estado.reprovar.size) params.set('reprovar', [...estado.reprovar].join(','));
+  try {
+    estado.aluno = await api(`/api/fluxo/aluno/${encodeURIComponent(m)}?${params}`);
+    const url = new URLSearchParams({ matricula: m });
+    if (estado.reprovar.size) url.set('reprovar', [...estado.reprovar].join(','));
+    history.replaceState(null, '', `?${url}`);
+    desenharAluno();
+  } catch (e) {
+    estado.aluno = null;
+    $('aluno').innerHTML = `<div class="cartao p-5 text-sm text-poke-600">${esc(e.message)}</div>`;
+    ['plano', 'critico', 'historico'].forEach(id => ($(id).innerHTML = ''));
+  }
+  desenharGrafo();
+  desenharDetalhe();
+}
+
+$('form').addEventListener('submit', e => {
+  e.preventDefault();
+  estado.reprovar.clear();
+  carregarAluno();
+});
+$('limite').addEventListener('change', carregarAluno);
+
+$('abrir-historico').addEventListener('click', () => {
+  const aberto = $('historico').classList.toggle('hidden');
+  $('seta-historico').textContent = aberto ? '▸' : '▾';
+});
+
+$('form-ciclo').addEventListener('submit', async e => {
+  e.preventDefault();
+  try {
+    const r = await api(`/api/fluxo/testar-pre-requisito?de=${$('de').value}&para=${$('para').value}`);
+    const nomes = Object.fromEntries(estado.curso.disciplinas.map(d => [d.codigo, d.nome]));
+    $('ciclo').innerHTML = r.valido
+      ? `<div class="fade-in rounded-xl bg-emerald-50 p-4 text-sm text-emerald-800 ring-1 ring-emerald-200">
+           <b>Pode cadastrar:</b> não forma ciclo. Caminho crítico do curso: ${r.minimo_atual} → <b>${r.minimo_semestres}</b> semestres.</div>`
+      : `<div class="fade-in rounded-xl bg-poke-500/10 p-4 text-sm text-poke-600 ring-1 ring-poke-500/40">
+           <b>Recusado: forma um ciclo.</b>
+           <div class="mt-2 flex flex-wrap items-center gap-1.5">${r.ciclo.map(c => `<span class="rounded-md bg-white px-2 py-1 text-xs font-medium ring-1 ring-poke-500/40">${esc(nomes[c])}</span>`).join('<span>→</span>')}</div>
+           <div class="mt-2 text-xs opacity-80">A DFS achou uma aresta voltando para um vértice que ainda estava na pilha (cinza): ${r.custo.vertices} vértices, ${r.custo.arestas} arestas olhadas.</div></div>`;
+  } catch (err) { toast(err.message, 'erro'); }
+});
+
+(async () => {
+  estado.curso = await api('/api/fluxo');
+  const opcoes = estado.curso.disciplinas.filter(d => !d.codigo.startsWith('OPT'))
+    .map(d => `<option value="${d.codigo}">${d.codigo} · ${esc(d.nome)}</option>`).join('');
+  $('de').innerHTML = opcoes;
+  $('para').innerHTML = opcoes;
+  $('para').value = 'MAT0025';
+  $('de').value = 'MAT0026';
+  const url = new URLSearchParams(location.search);
+  if (url.get('matricula')) $('matricula').value = url.get('matricula');
+  (url.get('reprovar') || '').split(',').filter(Boolean).forEach(c => estado.reprovar.add(c));
+  await carregarAluno();
+  if (url.get('disciplina')) selecionar(url.get('disciplina'));
+})();
+</script>
+{% endblock %}
