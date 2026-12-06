@@ -9,6 +9,7 @@ import os
 import random
 from datetime import datetime, timedelta
 
+import curriculo
 from ordenacao import merge_sort
 
 PASTA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
@@ -24,6 +25,7 @@ CAMPOS_EVENTO = ["id", "tipo", "turma", "matricula", "timestamp"]  # tipo: pedid
 
 # período letivo atual - é a partir dele que se calcula em que semestre o aluno está
 ANO_ATUAL, SEMESTRE_ATUAL = 2026, 2
+CURSO_FLUXO = curriculo.CURSO  # curso que tem o fluxo (grafo de pré-requisitos)
 SEMESTRE_FORMANDO = 9  # a partir do 9º semestre o aluno conta como formando
 TOTAL_POKEMON = 1025
 CHANCE_SHINY = 1 / 50  # nos jogos é bem mais raro, mas aqui é pra aparecer de vez em quando
@@ -40,6 +42,8 @@ ALUNOS_FIXOS = [
         "pokemon_id": 133,  # Eevee
         "shiny": 1,
         "turmas": ["FGA0030", "FGA0124"],  # sempre pede essas no período de matrícula
+        "adiadas": ["FGA0030", "FGA0124"],  # foi deixando para depois (histórico simulado)
+        "optativas": ["OPT03", "OPT04"],    # optativas a mais que já fez
     },
 ]
 
@@ -52,23 +56,24 @@ CURSOS = ["Ciência da Computação", "Engenharia de Software", "Engenharia Elé
           "Direito", "Medicina", "Administração", "Psicologia", "Física",
           "Matemática", "Design", "Economia"]
 
+# turmas abertas neste período (os nomes e créditos vêm do fluxo do curso)
 DISCIPLINAS = [
-    ("FGA0030", "Estruturas de Dados 2", "Prof. Carvalho"),
-    ("FGA0003", "Compiladores 1", "Prof. Elm"),
-    ("FGA0124", "Projeto de Algoritmos", "Prof. Birch"),
-    ("FGA0137", "Sistemas de Banco de Dados 1", "Prof. Rowan"),
-    ("FGA0170", "Interação Humano-Computador", "Profa. Juniper"),
-    ("FGA0172", "Engenharia de Requisitos", "Prof. Sycamore"),
-    ("FGA0208", "Arquitetura e Desenho de Software", "Prof. Kukui"),
-    ("FGA0242", "Técnicas de Programação em Plataformas Emergentes", "Profa. Magnolia"),
-    ("FGA0161", "Cálculo 1", "Profa. Ivy"),
-    ("FGA0162", "Probabilidade e Estatística", "Prof. Willow"),
-    ("FGA0071", "Física 1", "Profa. Sada"),
-    ("FGA0313", "Orientação a Objetos", "Prof. Turo"),
-    ("FGA0314", "Testes de Software", "Prof. Carvalho"),
-    ("FGA0315", "Qualidade de Software 1", "Prof. Elm"),
-    ("FGA0316", "Fundamentos de Redes de Computadores", "Profa. Juniper"),
-    ("FGA0317", "Sistemas Operacionais", "Prof. Kukui"),
+    ("FGA0030", "Prof. Carvalho"),
+    ("FGA0003", "Prof. Elm"),
+    ("FGA0124", "Prof. Birch"),
+    ("FGA0137", "Prof. Rowan"),
+    ("FGA0173", "Profa. Juniper"),
+    ("FGA0313", "Prof. Sycamore"),
+    ("FGA0208", "Prof. Kukui"),
+    ("FGA0242", "Profa. Magnolia"),
+    ("MAT0025", "Profa. Ivy"),
+    ("FGA0157", "Prof. Willow"),
+    ("IFD0171", "Profa. Sada"),
+    ("FGA0158", "Prof. Turo"),
+    ("FGA0314", "Prof. Carvalho"),
+    ("FGA0315", "Prof. Elm"),
+    ("FGA0211", "Profa. Juniper"),
+    ("FGA0170", "Prof. Kukui"),
 ]
 HORARIOS = ["24M12", "35M34", "24T23", "35T45", "246N12", "35M12", "24T45", "6M1234"]
 
@@ -218,11 +223,12 @@ def carregar_alunos():
 # ---- turmas e pedidos de matrícula ----
 
 def gerar_turmas():
+    nomes = {d[0]: d[1] for d in curriculo.DISCIPLINAS}
     turmas = []
-    for codigo, disciplina, professor in DISCIPLINAS:
+    for codigo, professor in DISCIPLINAS:
         turmas.append({
             "codigo": codigo,
-            "disciplina": disciplina,
+            "disciplina": nomes[codigo],
             "professor": professor,
             "horario": random.choice(HORARIOS),
             "vagas": random.choice([25, 30, 40, 45, 50, 60]),
@@ -245,18 +251,22 @@ def inicio_periodo_matricula():
     return datetime(ANO_ATUAL, 7 if SEMESTRE_ATUAL == 2 else 2, 20, 8, 0, 0)
 
 
-def gerar_pedidos(alunos, turmas, proximo_id=1, fator=(1.4, 3.0)):
+def gerar_pedidos(alunos, turmas, proximo_id=1, fator=(1.4, 3.0), pode_pedir=None):
     """Simula o período de matrícula: cada turma recebe mais pedidos do que
     vagas (entre 1,4x e 3x), de alunos sorteados, em horários espalhados por
     3 dias. Cada pedido tem um timestamp único - é o último critério de
-    desempate, então não pode haver dois iguais."""
+    desempate, então não pode haver dois iguais.
+
+    pode_pedir(aluno, codigo): se vier, quem não pode cursar a disciplina
+    (falta pré-requisito ou já passou) não pede."""
     inicio = inicio_periodo_matricula()
     pedidos = []
     usados = set()
     fixas = {a["matricula"] for a in ALUNOS_FIXOS}
     for turma in turmas:
         qtd = int(turma["vagas"] * random.uniform(*fator))
-        escolhidos = [a for a in random.sample(alunos, qtd) if a["matricula"] not in fixas]
+        escolhidos = [a for a in random.sample(alunos, qtd) if a["matricula"] not in fixas
+                      and (pode_pedir is None or pode_pedir(a, turma["codigo"]))]
         escolhidos += [a for a in ALUNOS_FIXOS if turma["codigo"] in a["turmas"]]
         for aluno in escolhidos:
             segundos = random.randint(0, 3 * 24 * 3600)
