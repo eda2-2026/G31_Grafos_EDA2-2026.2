@@ -127,6 +127,19 @@ function renderAluno(r) {
       </div>
     </div>
 
+    ${r.fluxo ? `
+    <a href="/fluxo?matricula=${a.matricula}" class="cartao group grid gap-4 p-6 transition hover:ring-sigaa-500 sm:grid-cols-4 lg:col-span-3">
+      <div class="sm:col-span-4 flex items-baseline justify-between">
+        <h3 class="font-bold text-sigaa-900">Fluxo do curso</h3>
+        <span class="text-sm font-semibold text-sigaa-600 group-hover:underline">ver fluxograma →</span>
+      </div>
+      <div><div class="rotulo">Créditos</div><div class="mt-1 text-2xl font-extrabold text-sigaa-900">${r.fluxo.creditos} <span class="text-sm font-semibold text-slate-400">/ ${r.fluxo.total}</span></div>
+        <div class="mt-2 h-2 rounded-full bg-slate-100"><div class="h-2 rounded-full bg-emerald-500" style="width:${r.fluxo.creditos / r.fluxo.total * 100}%"></div></div></div>
+      <div><div class="rotulo">Pode cursar agora</div><div class="mt-1 text-2xl font-extrabold text-sigaa-900">${r.fluxo.liberadas} <span class="text-sm font-semibold text-slate-400">disciplinas</span></div></div>
+      <div><div class="rotulo">Faltam</div><div class="mt-1 text-2xl font-extrabold text-sigaa-900">${r.fluxo.semestres_restantes} <span class="text-sm font-semibold text-slate-400">semestres</span></div></div>
+      <div><div class="rotulo">Formatura prevista</div><div class="mt-1 text-2xl font-extrabold text-sigaa-800">${r.fluxo.formatura || '—'}</div></div>
+    </a>` : ''}
+
     <div class="cartao p-6 lg:col-span-3">
       <h3 class="font-bold text-sigaa-900">Solicitações de matrícula — 2026.2</h3>
       <div class="mt-3 overflow-x-auto">
