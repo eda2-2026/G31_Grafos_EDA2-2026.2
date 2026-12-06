@@ -1,0 +1,306 @@
+{% extends "base.html" %}
+{% block titulo %}{{ turma.codigo }} · SIGAA Pokémon{% endblock %}
+{% block conteudo %}
+<a href="/turmas" class="text-sm text-sigaa-600 hover:underline">← Turmas</a>
+
+<div class="mt-3 grid gap-6 lg:grid-cols-3">
+  <section class="cartao p-6 lg:col-span-2">
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="rounded-md bg-sigaa-50 px-2 py-0.5 font-mono text-xs font-medium text-sigaa-700">{{ turma.codigo }}</span>
+      <span class="font-mono text-xs text-slate-400">{{ turma.horario }}</span>
+    </div>
+    <h1 class="mt-2 text-2xl font-extrabold tracking-tight text-sigaa-900">{{ turma.disciplina }}</h1>
+    <div class="text-sm text-slate-500">{{ turma.professor }} · <b>{{ turma.vagas }}</b> vagas</div>
+
+    <div class="mt-6">
+      <div class="rotulo">Algoritmo usado no processamento</div>
+      <div class="mt-2 flex flex-wrap gap-4">
+        {% for grupo, estavel in [('Estáveis', True), ('Instáveis', False)] %}
+        <div>
+          <div class="mb-1 text-[11px] font-medium {{ 'text-emerald-600' if estavel else 'text-poke-500' }}">{{ grupo }}</div>
+          <div class="inline-flex rounded-xl bg-slate-100 p-1">
+            {% for id, alg in algoritmos.items() if alg.estavel == estavel %}
+            <button data-alg="{{ id }}" class="alg rounded-lg px-3 py-1.5 text-sm font-semibold text-slate-500 transition">{{ alg.nome }}</button>
+            {% endfor %}
+          </div>
+        </div>
+        {% endfor %}
+      </div>
+    </div>
+
+    <div class="mt-6">
+      <div class="rotulo">Passadas (da regra menos importante para a mais importante)</div>
+      <ol id="passadas" class="mt-2 grid gap-2 sm:grid-cols-4"></ol>
+    </div>
+  </section>
+
+  <aside class="flex flex-col gap-6">
+    <section class="cartao p-6">
+      <h2 class="font-bold text-sigaa-900">Movimentar a turma</h2>
+      <p class="mt-1 text-xs text-slate-500">Depois do processamento a turma continua mudando. Cada ação é uma operação na rubro-negra da fila de espera.</p>
+      <form id="form-fila" class="mt-3 flex flex-col gap-2">
+        <input id="matricula" class="campo font-mono" placeholder="Matrícula" inputmode="numeric" required>
+        <div class="grid grid-cols-3 gap-2">
+          <button data-acao="pedido" class="botao whitespace-nowrap !px-2 text-xs">Pedir vaga</button>
+          <button data-acao="trancar" class="botao whitespace-nowrap !bg-poke-500 !px-2 text-xs hover:!bg-poke-600">Trancar</button>
+          <button data-acao="desistir" class="botao-sec whitespace-nowrap !px-2 text-xs">Sair da fila</button>
+        </div>
+      </form>
+    </section>
+    <section class="cartao p-6">
+      <h2 class="font-bold text-sigaa-900">Por que várias passadas?</h2>
+      <p class="mt-2 text-sm text-slate-600">
+        Cada passada ordena por um critério só. Para a ordem da passada anterior sobreviver aos empates,
+        o algoritmo precisa ser <b class="text-emerald-600">estável</b>. Escolha o <b>Quick</b> ou o <b>Heap</b>
+        e veja alunos com a mesma prioridade trocando de lugar — alguns ganham ou perdem a vaga.
+      </p>
+    </section>
+  </aside>
+</div>
+
+<section class="mt-8">
+  <h2 class="text-xl font-extrabold tracking-tight text-sigaa-900">Turma agora</h2>
+  <p class="text-sm text-slate-500">Matriculados e fila de espera depois do processamento. A fila é uma <b>árvore rubro-negra</b> ordenada pela prioridade: entrar, sair, promover o 1º e saber a posição custam O(log n).</p>
+  <div id="fila-resumo" class="mt-4 grid grid-cols-2 gap-4 lg:grid-cols-4"></div>
+  <div class="mt-4 grid gap-6 lg:grid-cols-5">
+    <section class="cartao overflow-hidden lg:col-span-3">
+      <div class="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+        <h3 class="font-bold text-sigaa-900">Fila de espera</h3>
+        <span id="fila-total" class="text-xs text-slate-400"></span>
+      </div>
+      <ol id="fila-espera" class="max-h-[37rem] divide-y divide-slate-100 overflow-y-auto"></ol>
+    </section>
+    <div class="flex flex-col gap-6 lg:col-span-2">
+      <section class="cartao overflow-hidden">
+        <div class="border-b border-slate-100 px-4 py-3"><h3 class="font-bold text-sigaa-900">Últimas operações</h3></div>
+        <ol id="fila-historico" class="max-h-64 divide-y divide-slate-100 overflow-y-auto text-sm"></ol>
+      </section>
+      <section class="cartao overflow-hidden">
+        <div class="flex items-center justify-between border-b border-slate-100 px-4 py-3">
+          <h3 class="font-bold text-sigaa-900">Matriculados</h3>
+          <span id="matric-total" class="text-xs text-slate-400"></span>
+        </div>
+        <ul id="fila-matriculados" class="max-h-64 divide-y divide-slate-100 overflow-y-auto"></ul>
+      </section>
+    </div>
+  </div>
+</section>
+
+<h2 class="mt-10 text-xl font-extrabold tracking-tight text-sigaa-900">Processamento do período de matrícula</h2>
+<p class="text-sm text-slate-500">Os pedidos feitos durante o período, ordenados de uma vez (trabalho 2). Daqui saem os matriculados e a fila inicial.</p>
+<section id="resumo" class="mt-4 grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-6"></section>
+<div id="alerta" class="mt-4"></div>
+
+<section class="cartao mt-4 overflow-hidden">
+  <div class="overflow-x-auto">
+    <table class="w-full text-sm">
+      <thead class="bg-slate-50 text-left">
+        <tr>
+          <th class="rotulo px-4 py-3">#</th>
+          <th class="rotulo px-4 py-3">Aluno</th>
+          <th class="rotulo px-4 py-3 text-center">Formando</th>
+          <th class="rotulo px-4 py-3 text-right">IRA</th>
+          <th class="rotulo px-4 py-3 text-right">Semestre</th>
+          <th class="rotulo px-4 py-3">Pedido em</th>
+          <th class="rotulo px-4 py-3 text-right">Situação</th>
+        </tr>
+      </thead>
+      <tbody id="linhas"></tbody>
+    </table>
+  </div>
+</section>
+{% endblock %}
+
+{% block scripts %}
+<script>
+const CODIGO = {{ turma.codigo|tojson }};
+let algoritmo = 'merge';
+let destaque = null;
+
+function cartaoNum(rotulo, valor, extra = '', cor = 'text-sigaa-900') {
+  return `<div class="cartao p-4"><div class="rotulo">${rotulo}</div><div class="mt-1 text-2xl font-extrabold ${cor}">${valor}</div><div class="text-xs text-slate-400">${extra}</div></div>`;
+}
+
+function situacao(l, estavel) {
+  if (!estavel && l.deferido && !l.deveria_deferir)
+    return '<span class="rounded-full bg-amber-100 px-2.5 py-1 text-xs font-semibold text-amber-700">Deferido indevidamente</span>';
+  if (!estavel && !l.deferido && l.deveria_deferir)
+    return '<span class="rounded-full bg-poke-500 px-2.5 py-1 text-xs font-semibold text-white">Perdeu a vaga</span>';
+  return l.deferido
+    ? '<span class="rounded-full bg-emerald-100 px-2.5 py-1 text-xs font-semibold text-emerald-700">Deferido</span>'
+    : '<span class="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-semibold text-slate-500">Indeferido</span>';
+}
+
+function linha(l, r) {
+  const errado = l.posicao !== l.posicao_correta;
+  const fundo = l.pedido_id === destaque ? 'bg-sigaa-50 ring-2 ring-inset ring-sigaa-500'
+    : errado ? 'bg-amber-50/70' : '';
+  const delta = errado
+    ? `<div class="text-[11px] font-semibold text-amber-600">certo: ${l.posicao_correta}º</div>` : '';
+  return `
+  <tr id="p${l.pedido_id}" class="border-t border-slate-100 ${fundo}">
+    <td class="px-4 py-2 font-bold text-slate-700">${l.posicao}${delta}</td>
+    <td class="px-4 py-2">
+      <a href="/?q=${l.matricula}" class="flex items-center gap-3 hover:underline">
+        ${avatar(l)}
+        <span><span class="block font-semibold text-slate-800">${esc(l.nome)}</span><span class="font-mono text-xs text-slate-400">${l.matricula}</span></span>
+      </a>
+    </td>
+    <td class="px-4 py-2 text-center">${l.formando ? '🎓' : '<span class="text-slate-300">—</span>'}</td>
+    <td class="px-4 py-2 text-right font-mono">${ira(l.ira)}</td>
+    <td class="px-4 py-2 text-right">${l.semestre}º</td>
+    <td class="px-4 py-2 font-mono text-xs text-slate-500">${dataHora(l.timestamp)}</td>
+    <td class="px-4 py-2 text-right">${situacao(l, r.estavel)}</td>
+  </tr>`;
+}
+
+function render(r) {
+  document.querySelectorAll('.alg').forEach(b => {
+    const ativo = b.dataset.alg === algoritmo;
+    b.classList.toggle('bg-white', ativo);
+    b.classList.toggle('shadow', ativo);
+    b.classList.toggle('text-sigaa-800', ativo);
+    b.classList.toggle('text-slate-500', !ativo);
+  });
+
+  document.getElementById('passadas').innerHTML = r.passadas.map((p, i) => `
+    <li class="rounded-xl bg-slate-50 p-3">
+      <div class="text-[11px] font-semibold text-slate-400">${i + 1}ª passada</div>
+      <div class="font-semibold text-sigaa-900">${p.criterio}</div>
+      <div class="mt-1 text-xs text-slate-500">${num(p.comparacoes)} comp. · ${num(p.movimentacoes)} mov.</div>
+    </li>`).join('');
+
+  const ruim = r.injusticas > 0;
+  document.getElementById('resumo').innerHTML = [
+    cartaoNum('Pedidos', r.total_pedidos),
+    cartaoNum('Deferidos', r.deferidos, `de ${r.turma.vagas} vagas`),
+    cartaoNum('Comparações', num(r.metricas.comparacoes), r.algoritmo_nome),
+    cartaoNum('Movimentações', num(r.metricas.movimentacoes)),
+    cartaoNum('Fora do lugar', r.divergentes, 'vs. merge sort', r.divergentes ? 'text-amber-600' : 'text-emerald-600'),
+    cartaoNum('Vagas injustas', r.injusticas, 'ganhou/perdeu vaga', ruim ? 'text-poke-500' : 'text-emerald-600'),
+  ].join('');
+
+  document.getElementById('alerta').innerHTML = r.estavel
+    ? `<div class="fade-in rounded-xl bg-emerald-50 px-4 py-3 text-sm text-emerald-800 ring-1 ring-emerald-200">✓ <b>${r.algoritmo_nome}</b> é estável: os empates de cada passada preservam a ordem da anterior e o resultado respeita todos os critérios. (${String(r.tempo_ms).replace('.', ',')} ms)</div>`
+    : `<div class="fade-in rounded-xl bg-poke-500/10 px-4 py-3 text-sm text-poke-600 ring-1 ring-poke-500/30">✗ <b>${r.algoritmo_nome}</b> não é estável: ${r.divergentes} alunos ficaram fora da posição correta e <b>${r.injusticas}</b> tiveram a vaga decidida errado. As linhas em amarelo mostram a posição certa.</div>`;
+
+  const linhas = [];
+  r.resultado.forEach((l, i) => {
+    if (i === r.turma.vagas) {
+      linhas.push(`<tr><td colspan="7" class="bg-poke-500 px-4 py-1.5 text-center text-xs font-bold uppercase tracking-widest text-white">Linha de corte · ${r.turma.vagas} vagas</td></tr>`);
+    }
+    linhas.push(linha(l, r));
+  });
+  document.getElementById('linhas').innerHTML = linhas.join('');
+}
+
+async function processar() {
+  const r = await api(`/api/turmas/${CODIGO}/processar?algoritmo=${algoritmo}`);
+  render(r);
+  if (destaque) document.getElementById(`p${destaque}`)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+}
+
+document.querySelectorAll('.alg').forEach(b => b.onclick = () => { algoritmo = b.dataset.alg; processar(); });
+
+// ---------- fila de espera ----------
+
+let destaqueMat = new URLSearchParams(location.search).get('destaque');
+const ICONE = { pedido: '📝', trancar: '🔓', desistir: '🚪' };
+
+function custo(c) {
+  return `${c.comparacoes} comp. · ${c.rotacoes} rot. · ${c.recoloracoes} recol.`;
+}
+
+function mensagem(ev) {
+  const nome = ev.aluno.nome;
+  if (ev.tipo === 'pedido') {
+    return ev.status === 'matriculado'
+      ? `${nome} foi matriculado direto (havia vaga)`
+      : `${nome} entrou na fila na posição ${ev.posicao}º de ${ev.total}`;
+  }
+  if (ev.tipo === 'trancar') {
+    return ev.promovido
+      ? `${nome} trancou · ${ev.promovido.nome} saiu da fila e foi matriculado`
+      : `${nome} trancou · fila vazia, a vaga ficou aberta`;
+  }
+  return `${nome} saiu da fila (era o ${ev.saiu_da_posicao}º)`;
+}
+
+function linhaAluno(a, extra) {
+  const marcado = a.matricula === destaqueMat ? 'bg-sigaa-50 ring-2 ring-inset ring-sigaa-500' : '';
+  return `
+  <li id="m${a.matricula}" class="flex items-center gap-3 px-4 py-2 ${marcado}">
+    ${extra.antes || ''}
+    ${avatar(a, 'h-9 w-9')}
+    <a href="/?q=${a.matricula}" class="min-w-0 flex-1 hover:underline">
+      <span class="block truncate text-sm font-semibold text-slate-800">${esc(a.nome)} ${a.formando ? '🎓' : ''}</span>
+      <span class="font-mono text-xs text-slate-400">${a.matricula} · IRA ${ira(a.ira)} · ${a.semestre}º sem.</span>
+    </a>
+    <button data-acao="${extra.acao}" data-mat="${a.matricula}" class="acao-linha shrink-0 rounded-lg px-2 py-1 text-xs font-semibold ${extra.cor}">${extra.rotulo}</button>
+  </li>`;
+}
+
+function renderFila(f) {
+  const ultimo = f.historico[0];
+  const limite = (2 * Math.log2(f.total_espera + 1)).toFixed(1).replace('.', ',');
+  document.getElementById('fila-resumo').innerHTML = [
+    cartaoNum('Matriculados', `${f.matriculados.length}<span class="text-base text-slate-400">/${f.turma.vagas}</span>`,
+      f.vagas_livres ? `${f.vagas_livres} vaga(s) aberta(s)` : 'turma cheia'),
+    cartaoNum('Na fila de espera', f.total_espera, 'nós na rubro-negra'),
+    cartaoNum('Altura da árvore', f.altura, `máximo teórico 2·log₂(n+1) = ${limite}`),
+    cartaoNum('Última operação', ultimo ? `${ultimo.custo.comparacoes} comp.` : '—',
+      ultimo ? `${ultimo.custo.rotacoes} rotações · ${ultimo.custo.recoloracoes} recolorações` : 'nenhuma ainda', 'text-sigaa-700'),
+  ].join('');
+
+  document.getElementById('fila-total').textContent =
+    f.total_espera > f.espera.length ? `mostrando ${f.espera.length} de ${f.total_espera}` : `${f.total_espera} aluno(s)`;
+  document.getElementById('fila-espera').innerHTML = f.espera.length
+    ? f.espera.map(a => linhaAluno(a, {
+        antes: `<span class="w-8 shrink-0 text-right font-extrabold text-slate-700">${a.posicao}º</span>`,
+        acao: 'desistir', rotulo: 'sair', cor: 'bg-slate-100 text-slate-600 hover:bg-slate-200',
+      })).join('')
+    : '<li class="px-4 py-6 text-center text-sm text-slate-400">Ninguém na fila.</li>';
+
+  document.getElementById('matric-total').textContent = `${f.matriculados.length} aluno(s)`;
+  document.getElementById('fila-matriculados').innerHTML = f.matriculados.map(a => linhaAluno(a, {
+    acao: 'trancar', rotulo: 'trancar', cor: 'bg-poke-500/10 text-poke-600 hover:bg-poke-500/20',
+  })).join('');
+
+  document.getElementById('fila-historico').innerHTML = f.historico.length
+    ? f.historico.map(ev => `
+      <li class="px-4 py-2">
+        <div>${ICONE[ev.tipo]} ${esc(mensagem(ev))}</div>
+        <div class="mt-0.5 font-mono text-[11px] text-slate-400">${custo(ev.custo)} · altura ${ev.altura} · ${ev.na_espera} na fila</div>
+      </li>`).join('')
+    : '<li class="px-4 py-6 text-center text-slate-400">Use o painel “Movimentar a turma” ou os botões das listas.</li>';
+
+  document.querySelectorAll('.acao-linha').forEach(b => b.onclick = () => acaoFila(b.dataset.acao, b.dataset.mat, b));
+  if (destaqueMat) document.getElementById(`m${destaqueMat}`)?.scrollIntoView({ block: 'nearest' });
+}
+
+async function carregarFila() {
+  renderFila(await api(`/api/turmas/${CODIGO}/fila`));
+}
+
+async function acaoFila(acao, matricula, botao) {
+  await comCarregando(botao, async () => {
+    try {
+      const ev = await api(`/api/turmas/${CODIGO}/fila/${acao}`, { method: 'POST', body: { matricula } });
+      destaqueMat = ev.promovido ? ev.promovido.matricula : ev.aluno.matricula;
+      toast(mensagem(ev));
+      await carregarFila();
+    } catch (err) { toast(err.message, 'erro'); }
+  });
+}
+
+const formFila = document.getElementById('form-fila');
+formFila.onsubmit = e => {
+  e.preventDefault();
+  const botao = e.submitter || formFila.querySelector('[data-acao="pedido"]');
+  acaoFila(botao.dataset.acao, document.getElementById('matricula').value, botao);
+};
+
+processar();
+carregarFila();
+</script>
+{% endblock %}
