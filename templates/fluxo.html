@@ -1,5 +1,6 @@
 {% extends "base.html" %}
 {% block titulo %}Fluxo do curso · SIGAA Pokémon{% endblock %}
+{% block largura %}max-w-7xl{% endblock %}
 {% block conteudo %}
 <h1 class="text-2xl font-extrabold tracking-tight text-sigaa-900">Fluxo de Engenharia de Software</h1>
 <p class="mt-1 max-w-3xl text-sm text-slate-500">
@@ -36,7 +37,7 @@
     <span class="flex items-center gap-1.5"><span class="h-3 w-3 rounded bg-white ring-2 ring-poke-500"></span>Caminho crítico (não pode atrasar)</span>
   </div>
   <div class="mt-4 overflow-x-auto">
-    <div id="grafo" class="relative" style="min-width: 1066px"></div>
+    <div id="grafo" class="relative" style="min-width: 1198px"></div>
   </div>
   <div id="detalhe" class="mt-4"></div>
 </section>
@@ -86,7 +87,7 @@
 
 {% block scripts %}
 <script>
-const BOX_W = 94, BOX_H = 76, COL_GAP = 14, ROW_GAP = 10, TOPO = 24;
+const BOX_W = 94, BOX_H = 74, COL_GAP = 26, ROW_GAP = 18, TOPO = 30, MARGEM = 12;
 
 const estado = { curso: null, aluno: null, reprovar: new Set(), selecionada: null, bfs: null };
 const $ = id => document.getElementById(id);
@@ -98,10 +99,55 @@ function posicoes() {
   const pos = {};
   for (const d of estado.curso.disciplinas) {
     const linha = (porSemestre[d.semestre] = (porSemestre[d.semestre] || 0) + 1) - 1;
-    pos[d.codigo] = { x: (d.semestre - 1) * (BOX_W + COL_GAP), y: TOPO + linha * (BOX_H + ROW_GAP) };
+    pos[d.codigo] = { x: MARGEM + (d.semestre - 1) * (BOX_W + COL_GAP), y: TOPO + linha * (BOX_H + ROW_GAP) };
   }
   const linhas = Math.max(...Object.values(porSemestre));
-  return { pos, largura: 10 * (BOX_W + COL_GAP) - COL_GAP, altura: TOPO + linhas * (BOX_H + ROW_GAP) };
+  return { pos, largura: 2 * MARGEM + 10 * (BOX_W + COL_GAP) - COL_GAP, altura: TOPO + linhas * (BOX_H + ROW_GAP) };
+}
+
+// As setas andam só pelos corredores entre as caixas, como no fluxograma
+// oficial: saem pela direita da disciplina, descem/sobem no corredor vertical
+// logo depois dela, atravessam as colunas pelo corredor horizontal acima da
+// linha do destino e entram pela esquerda. Cada seta ganha sua "faixa" dentro
+// do corredor, pra duas setas não ficarem uma em cima da outra.
+function rotas(pos) {
+  const info = Object.fromEntries(estado.curso.disciplinas.map(d => [d.codigo, d]));
+  const linha = c => Math.round((pos[c].y - TOPO) / (BOX_H + ROW_GAP));
+  const arestas = estado.curso.arestas.map(([u, v]) => ({
+    u, v, saida: info[u].semestre, entrada: info[v].semestre - 1, corredor: linha(v),
+    direta: info[v].semestre - info[u].semestre === 1,
+  }));
+  // faixas: cada corredor vertical (entre colunas) e horizontal (entre linhas)
+  const faixas = (grupos, chave) => {
+    const mapa = {};
+    for (const [k, lista] of Object.entries(grupos)) {
+      lista.sort(chave).forEach((a, i) => (mapa[k + '|' + a.u + a.v] = { i, n: lista.length }));
+    }
+    return mapa;
+  };
+  const porGap = {}, porCorredor = {};
+  for (const a of arestas) {
+    (porGap[a.saida] = porGap[a.saida] || []).push({ ...a, papel: 's' });
+    if (!a.direta) {
+      (porGap[a.entrada] = porGap[a.entrada] || []).push({ ...a, papel: 'e' });
+      (porCorredor[a.corredor] = porCorredor[a.corredor] || []).push(a);
+    }
+  }
+  // no corredor vertical, quem vai mais para cima fica à esquerda
+  const fv = faixas(porGap, (a, b) => (pos[a.v].y - pos[b.v].y) || (pos[a.u].y - pos[b.u].y));
+  const fh = faixas(porCorredor, (a, b) => (pos[a.u].x - pos[b.u].x) || (pos[a.v].x - pos[b.v].x));
+  const naFaixa = ({ i, n }, inicio, tamanho) => inicio + 4 + (n === 1 ? (tamanho - 8) / 2 : i * (tamanho - 8) / (n - 1));
+  const gapX = g => MARGEM + g * (BOX_W + COL_GAP) - COL_GAP;  // começo do corredor depois da coluna g
+
+  return arestas.map(a => {
+    const p = pos[a.u], q = pos[a.v];
+    const x1 = p.x + BOX_W, y1 = p.y + BOX_H / 2, x2 = q.x - 3, y2 = q.y + BOX_H / 2;
+    const xa = naFaixa(fv[a.saida + '|' + a.u + a.v], gapX(a.saida), COL_GAP);
+    if (a.direta) return { ...a, d: `M${x1},${y1} H${xa} V${y2} H${x2}` };
+    const xb = naFaixa(fv[a.entrada + '|' + a.u + a.v], gapX(a.entrada), COL_GAP);
+    const yc = naFaixa(fh[a.corredor + '|' + a.u + a.v], q.y - ROW_GAP, ROW_GAP);
+    return { ...a, d: `M${x1},${y1} H${xa} V${yc} H${xb} V${y2} H${x2}` };
+  });
 }
 
 function semestreDoPlano() {
@@ -118,20 +164,17 @@ function desenharGrafo() {
   const sel = estado.selecionada;
   const destaque = c => !bfs || c === sel || c in bfs.dependentes || c in bfs.requisitos;
 
-  const setas = estado.curso.arestas.map(([u, v]) => {
-    const p = pos[u], q = pos[v];
-    const x1 = p.x + BOX_W, y1 = p.y + BOX_H / 2, x2 = q.x, y2 = q.y + BOX_H / 2;
-    const meio = (x1 + x2) / 2;
-    let cor = '#94a3b8', w = 1.2, op = bfs ? 0.15 : 0.55;
-    if (bfs && (u === sel || u in bfs.dependentes) && (v in bfs.dependentes)) { cor = '#e3350d'; w = 2; op = 1; }
-    if (bfs && (v === sel || v in bfs.requisitos) && (u in bfs.requisitos)) { cor = '#2f5d99'; w = 2; op = 1; }
-    return `<path d="M${x1},${y1} C${meio},${y1} ${meio},${y2} ${x2 - 4},${y2}" fill="none" stroke="${cor}"
-              stroke-width="${w}" opacity="${op}" marker-end="url(#ponta-${cor.slice(1)})"/>`;
-  }).join('');
+  const setas = rotas(pos).map(({ u, v, d }) => {
+    let cor = '#64748b', w = 1.4, op = bfs ? 0.12 : 0.75, ordem = 0;
+    if (bfs && (u === sel || u in bfs.dependentes) && (v in bfs.dependentes)) { cor = '#e3350d'; w = 2.4; op = 1; ordem = 1; }
+    if (bfs && (v === sel || v in bfs.requisitos) && (u in bfs.requisitos)) { cor = '#2f5d99'; w = 2.4; op = 1; ordem = 1; }
+    return { ordem, svg: `<path d="${d}" fill="none" stroke="${cor}" stroke-width="${w}" opacity="${op}"
+              stroke-linejoin="round" marker-end="url(#ponta-${cor.slice(1)})"/>` };
+  }).sort((a, b) => a.ordem - b.ordem).map(s => s.svg).join('');
 
   const cabecalhos = Array.from({ length: 10 }, (_, i) =>
     `<div class="absolute text-center text-[11px] font-semibold uppercase tracking-wide text-slate-400"
-          style="left:${i * (BOX_W + COL_GAP)}px; width:${BOX_W}px; top:0">${i + 1}º sem</div>`).join('');
+          style="left:${MARGEM + i * (BOX_W + COL_GAP)}px; width:${BOX_W}px; top:0">${i + 1}º sem</div>`).join('');
 
   const caixas = estado.curso.disciplinas.map(d => {
     const p = pos[d.codigo];
@@ -169,8 +212,8 @@ function desenharGrafo() {
       </button>`;
   }).join('');
 
-  const marcadores = ['94a3b8', 'e3350d', '2f5d99'].map(c =>
-    `<marker id="ponta-${c}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="6" markerHeight="6" orient="auto">
+  const marcadores = ['64748b', 'e3350d', '2f5d99'].map(c =>
+    `<marker id="ponta-${c}" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="5" markerHeight="5" markerUnits="strokeWidth" orient="auto">
        <path d="M0,0 L8,4 L0,8 z" fill="#${c}"/></marker>`).join('');
 
   $('grafo').style.height = altura + 'px';
