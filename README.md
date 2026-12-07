@@ -95,7 +95,7 @@ Guardar o histórico de 100 mil alunos no CSV seria pesado. O histórico ([`hist
 |---|---|
 | Grafo, BFS, DFS/ciclo, Kahn, caminho crítico ([`grafos/`](grafos)) | João |
 | Fluxo do curso, plano com mochila, histórico, página do fluxo | João |
-| _(parte da Ana)_ | Ana |
+| Choque de horários com coloração de grafo _(em andamento)_ | Ana |
 
 ## Testes
 
