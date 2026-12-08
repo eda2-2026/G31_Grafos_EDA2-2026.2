@@ -33,6 +33,22 @@ Em cima dele, cada pergunta vira um algoritmo de grafo:
 
 O fluxo também passou a valer na matrícula: um aluno de Engenharia de Software **não consegue pedir vaga** numa turma sem ter os pré-requisitos ("Falta pré-requisito: Estruturas de Dados 1 (FGA0146)").
 
+### O segundo problema: choque de horários
+
+Cada turma tinha um horário sorteado. Quando duas turmas com aluno em comum caem no mesmo horário, esses alunos têm **choque**. Isso vira um problema de **coloração de grafo**, em [`horarios.py`](horarios.py):
+- cada turma é um vértice;
+- duas turmas são ligadas quando têm aluno matriculado em comum, e o peso da aresta é quantos alunos elas dividem;
+- cada cor é um horário. Turmas ligadas não podem ter a mesma cor, então uma coloração válida é uma grade sem choque, e o número de cores é quantos horários ela usa.
+
+| Pergunta | Algoritmo | Onde |
+|---|---|---|
+| "Quem tem choque na grade de hoje?" | Arestas cujas pontas estão em horários que se sobrepõem | `GradeHorarios.choques` |
+| "Monta uma grade sem choque" | **Welsh-Powell** e **DSatur** | `welsh_powell`, `dsatur` |
+| "Dá para usar menos horários?" | **Clique máximo (Bron-Kerbosch)**, o limite de baixo | `clique_maximo` |
+| "O meu horário tem choque?" | Pares de turmas do aluno que se sobrepõem, hoje e na grade nova | `GradeHorarios.do_aluno` |
+
+Na aba **Choque de horários** dá para aplicar a grade nova e ver os choques zerarem. Num período novo (outros alunos matriculados), a grade aplicada pode voltar a ter choque.
+
 ## Prints
 
 **Fluxo do aluno:** o fluxograma com o que ele já passou (verde), o que pode cursar agora (azul) e o caminho crítico (vermelho). Embaixo ficam o plano semestre a semestre e o caminho crítico.
@@ -75,6 +91,23 @@ Escolher o que cabe no semestre é uma **mochila 0/1**. A primeira versão era g
 
 Nenhum plano pode ser menor que dois limites inferiores: o **caminho crítico** e o **teto de créditos restantes ÷ limite**. Do zero, a mochila sempre forma exatamente no maior dos dois. Por exemplo, a 28 créditos por semestre: 235 ÷ 28 dá 9 semestres. Os testes conferem isso.
 
+### Coloração: a grade sem choque
+
+Achar o menor número de cores (o número cromático) é NP-difícil. Por isso usamos duas heurísticas gulosas ([`grafos/coloracao.py`](grafos/coloracao.py)) e comparamos com um limite inferior:
+
+| Algoritmo | Complexidade | Como funciona |
+|---|---|---|
+| Welsh-Powell | O(V² + V·E) | Ordena por grau decrescente e pinta uma cor por vez, varrendo a lista inteira |
+| DSatur | O((V + E) log V) | Pinta primeiro o vértice com mais cores diferentes na vizinhança (saturação), com a menor cor livre. O próximo sai de uma heap; entradas velhas são descartadas ao sair |
+| Clique máximo (Bron-Kerbosch com pivô) | exponencial no pior caso | k turmas todas ligadas entre si precisam de k horários. Se a heurística usou k cores, achou o ótimo |
+
+- Em 15 períodos simulados, as duas heurísticas usaram sempre o mesmo número de horários (7 ou 8), igual ao tamanho do clique máximo: acharam o ótimo todas as vezes. A diferença está no trabalho: o Welsh-Powell olha cerca de 2,2 vezes mais arestas, porque varre a lista a cada cor nova.
+- Onde as duas se separam: no grafo "coroa" (bipartido, com todos os graus iguais), o Welsh-Powell segue a ordem dos nomes e usa n cores. O DSatur acha as 2. O teste `test_dsatur_acerta_bipartido_e_welsh_powell_nao` mostra isso.
+
+**De cor para horário:** cada cor vira um horário da lista `HORARIOS`: os 8 que as turmas já usavam e mais 11 que não se sobrepõem a nenhum. Qualquer atribuição dá uma grade sem choque, então escolhemos (de forma gulosa) a que muda menos turmas de horário: cada cor fica com o horário que mais turmas dela já tinham.
+
+**Matrícula por grade:** antes, cada turma sorteava seus alunos entre os 100 mil, uma independente da outra. Quase ninguém caía em duas turmas (2 alunos em 668 matrículas), então não havia choque a resolver. Agora metade dos pedidos vem de alunos de Engenharia de Software que pedem **a grade inteira** do semestre, ou seja, o 1º semestre do plano deles no fluxo (`grade_do_semestre` em [`app.py`](app.py)). Com isso, turmas do mesmo semestre do fluxo passam a dividir muitos alunos, como na matrícula de verdade.
+
 ### O histórico dos alunos
 
 Guardar o histórico de 100 mil alunos no CSV seria pesado. O histórico ([`historico.py`](historico.py)) é gerado na hora com o próprio grafo, sempre igual (a semente é a matrícula):
@@ -88,6 +121,7 @@ Guardar o histórico de 100 mil alunos no CSV seria pesado. O histórico ([`hist
 - Estágio e TCC 1 não têm seta no fluxograma. Aqui eles exigem um mínimo de créditos aprovados (140 e 160, valores estimados por nós).
 - As optativas são vagas de 4 créditos sem pré-requisito.
 - Alunos de outros cursos pegam as disciplinas da FGA como módulo livre, sem conferir o fluxo.
+- Os horários seguem o formato do SIGAA (`24M12` = segunda e quarta, manhã, aulas 1 e 2). Dois horários chocam quando têm algum dia, turno e aula em comum. Só os matriculados contam para o choque; quem está na fila de espera, não.
 
 ## Quem fez o quê
 
@@ -95,7 +129,8 @@ Guardar o histórico de 100 mil alunos no CSV seria pesado. O histórico ([`hist
 |---|---|
 | Grafo, BFS, DFS/ciclo, Kahn, caminho crítico ([`grafos/`](grafos)) | João |
 | Fluxo do curso, plano com mochila, histórico, página do fluxo | João |
-| Choque de horários com coloração de grafo _(em andamento)_ | Ana |
+| Choque de horários com coloração de grafo: Welsh-Powell, DSatur, clique máximo ([`grafos/coloracao.py`](grafos/coloracao.py), [`horarios.py`](horarios.py)) | Ana |
+| Matrícula por grade, página de choque de horários | Ana |
 
 ## Testes
 
@@ -115,6 +150,15 @@ py -m unittest -v
   - plano do zero no limite inferior;
   - reprovação no caminho crítico atrasando a formatura;
   - histórico respeitando os pré-requisitos.
+- [`tests/test_coloracao.py`](tests/test_coloracao.py):
+  - grafos conhecidos (completo, ciclo par e ímpar, sem aresta);
+  - coloração sempre válida e com no máximo (maior grau + 1) cores, em grafos aleatórios;
+  - nunca menos cores que o número cromático da força bruta;
+  - clique máximo contra força bruta;
+  - grafo coroa, onde o DSatur acerta e o Welsh-Powell não;
+  - formato de horário do SIGAA e lista de horários sem sobreposição;
+  - grafo de conflitos, choques e grade de um aluno;
+  - matrícula por grade (alunos em várias turmas, sem pedido repetido).
 - Os testes dos trabalhos anteriores (árvores e fila de espera) continuam no repositório.
 
 ## Como rodar
@@ -129,12 +173,21 @@ Abra http://127.0.0.1:5000/fluxo. Na primeira execução é gerada uma base com 
 - Clique numa disciplina para ver o que ela trava. Se ela estiver liberada, use **"E se eu reprovar agora?"**.
 - Em **Cadastrar pré-requisito**, teste "Cálculo 1 passa a exigir Cálculo 2" para ver o ciclo ser recusado.
 
+Abra http://127.0.0.1:5000/horarios para o choque de horários.
+- Alterne entre **Horário atual**, **Welsh-Powell** e **DSatur**. As linhas vermelhas tracejadas são choques.
+- Clique numa turma para ver com quais ela divide alunos.
+- **Aplicar esta grade** troca os horários das turmas. **Sortear horários** volta ao sorteio.
+- Em **Grade de um aluno**, clique num dos alunos com choque.
+- Se a base em `data/` é de antes da matrícula por grade, quase ninguém está em duas turmas. Clique em **Simular novo período**.
+
 ## Estrutura
 
 ```
-grafos/         grafo (lista de adjacência) e algoritmos: BFS, DFS/ciclo, Kahn, caminho crítico
+grafos/         grafo (lista de adjacência) e algoritmos: BFS, DFS/ciclo, Kahn, caminho crítico,
+                coloração (Welsh-Powell, DSatur) e clique máximo
 curriculo.py    fluxo de Engenharia de Software transcrito do fluxograma
 fluxo.py        perguntas do aluno em cima do grafo + plano até a formatura (Kahn + mochila)
+horarios.py     grafo de conflitos das turmas, choques e grade nova por coloração
 historico.py    histórico simulado dos alunos do curso
 fila.py         fila de espera da turma (rubro-negra, trabalho 3)
 arvores/        BST, AVL e rubro-negra (trabalho 3)
@@ -149,4 +202,4 @@ tests/          testes
 
 ## Vídeo
 
-_(link do vídeo)_
+[Apresentação no YouTube](https://youtu.be/VIlq1dBoTIc) (4 min): primeiro o João mostra o fluxo do curso, depois a Ana mostra o choque de horários.

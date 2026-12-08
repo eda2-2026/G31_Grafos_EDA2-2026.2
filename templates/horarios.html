@@ -1,0 +1,431 @@
+{% extends "base.html" %}
+{% block titulo %}Choque de horários · SIGAA Pokémon{% endblock %}
+{% block largura %}max-w-7xl{% endblock %}
+{% block conteudo %}
+<div class="flex flex-col gap-4 lg:flex-row lg:items-end lg:justify-between">
+  <div>
+    <h1 class="text-2xl font-extrabold tracking-tight text-sigaa-900">Choque de horários</h1>
+    <p class="mt-1 max-w-3xl text-sm text-slate-500">
+      Cada turma é um vértice. Duas turmas ficam ligadas quando têm aluno matriculado em comum, e a
+      espessura da linha é quantos. Turmas ligadas não podem ficar no mesmo horário, então
+      <b>colorir o grafo</b> é montar a grade: cada cor é um horário, e o número de cores é quantos
+      horários a grade sem choque precisa.
+    </p>
+  </div>
+  <div class="flex shrink-0 flex-wrap gap-2">
+    <button id="sortear" class="botao-sec">Sortear horários</button>
+    <button id="simular" class="botao-sec">🎲 Simular novo período</button>
+  </div>
+</div>
+
+<div id="aviso"></div>
+<div id="numeros" class="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4"></div>
+
+<section class="cartao mt-6 p-5">
+  <div class="flex flex-wrap items-center justify-between gap-3">
+    <h2 class="font-bold text-sigaa-900">Grafo de conflitos</h2>
+    <div id="modos" class="inline-flex rounded-xl bg-slate-100 p-1 text-sm font-semibold"></div>
+  </div>
+  <div class="mt-4 grid gap-6 lg:grid-cols-[minmax(0,1.2fr)_minmax(0,1fr)]">
+    <div>
+      <svg id="grafo" viewBox="-50 0 700 600" class="mx-auto w-full max-w-[640px] select-none"></svg>
+      <div class="mt-2 flex flex-wrap justify-center gap-x-5 gap-y-1 text-xs text-slate-500">
+        <span class="flex items-center gap-1.5"><span class="h-0.5 w-6 bg-slate-500"></span>aluno em comum</span>
+        <span class="flex items-center gap-1.5"><span class="w-6 border-t-2 border-dashed border-red-600"></span>choque (mesmo horário)</span>
+        <span>clique numa turma para ver os vizinhos</span>
+      </div>
+    </div>
+    <div>
+      <div id="detalhe"></div>
+      <div id="grade"></div>
+    </div>
+  </div>
+</section>
+
+<section class="cartao mt-6 p-5">
+  <h2 class="font-bold text-sigaa-900">Quantos horários cada algoritmo usou</h2>
+  <p class="mt-1 max-w-3xl text-xs text-slate-500">
+    Achar o menor número de cores é NP-difícil, então os dois algoritmos são gulosos. O
+    <b>Welsh-Powell</b> ordena as turmas pelo grau e pinta uma cor por vez. O <b>DSatur</b> pinta primeiro a
+    turma com mais cores diferentes na vizinhança (a mais "apertada"). O maior <b>clique</b> dá o limite de
+    baixo: turmas todas ligadas entre si precisam, cada uma, de um horário diferente.
+  </p>
+  <div id="comparacao" class="mt-4"></div>
+</section>
+
+<div class="mt-6 grid gap-6 lg:grid-cols-[2fr_3fr]">
+  <section class="cartao p-5">
+    <h2 class="font-bold text-sigaa-900">Choques da grade atual</h2>
+    <p class="mt-1 text-xs text-slate-500">Turmas com aluno em comum que estão em horários que se sobrepõem.</p>
+    <div id="choques" class="mt-4"></div>
+  </section>
+  <section class="cartao p-5">
+    <h2 class="font-bold text-sigaa-900">Grade de um aluno</h2>
+    <form id="form-aluno" class="mt-3 flex gap-2">
+      <input id="matricula" class="campo font-mono" value="{{ exemplo }}" inputmode="numeric" autocomplete="off" placeholder="Matrícula">
+      <button class="botao shrink-0">Ver grade</button>
+    </form>
+    <div id="exemplos" class="mt-3 flex flex-wrap gap-2"></div>
+    <div id="aluno" class="mt-4"></div>
+  </section>
+</div>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// uma cor fixa por horário (na ordem da lista do servidor), igual em todos os
+// modos. As 8 primeiras são dos horários que as turmas já usam, bem diferentes
+// entre si; o vermelho fica de fora (é a cor do choque).
+const CORES = ['#2563eb', '#16a34a', '#ea580c', '#7c3aed', '#db2777', '#92400e', '#0e7490', '#334155',
+  '#65a30d', '#ca8a04', '#c026d3', '#4338ca', '#0284c7', '#78716c', '#065f46', '#a16207', '#1e3a8a',
+  '#9f1239', '#3f6212'];
+const ORDEM_ALGORITMOS = ['welsh_powell', 'dsatur'];
+const MODOS = { atual: 'Horário atual', welsh_powell: 'Welsh-Powell', dsatur: 'DSatur' };
+const estado = { dados: null, modo: 'atual', selecionada: null };
+const $ = id => document.getElementById(id);
+
+const turma = codigo => estado.dados.turmas.find(t => t.codigo === codigo);
+const horarioDe = (codigo, modo = estado.modo) =>
+  modo === 'atual' ? estado.dados.atual.horario[codigo] : estado.dados.coloracoes[modo].horario[codigo];
+const indiceHorario = h => estado.dados.horarios.findIndex(x => x.codigo === h);
+const corDe = h => CORES[indiceHorario(h) % CORES.length];
+const descricao = h => estado.dados.horarios.find(x => x.codigo === h)?.descricao || h;
+const chave = (u, v) => u < v ? `${u}|${v}` : `${v}|${u}`;
+function choquesDoModo() {
+  return new Set(estado.modo === 'atual' ? estado.dados.atual.choques.map(([u, v]) => chave(u, v)) : []);
+}
+
+function chipTurma(codigo, extra = '') {
+  return `<span class="inline-flex items-center gap-1.5 rounded-md bg-white px-2 py-0.5 font-mono text-xs font-medium text-slate-700 ring-1 ring-slate-200 ${extra}">
+    <span class="h-2 w-2 rounded-full" style="background:${corDe(horarioDe(codigo))}"></span>${codigo}</span>`;
+}
+
+// ---------- números do topo ----------
+
+function desenharNumeros() {
+  const d = estado.dados;
+  const melhor = Math.min(...Object.values(d.coloracoes).map(c => c.cores));
+  const cartao = (rotulo, valor, sub, cor = 'text-sigaa-900') => `
+    <div class="cartao fade-in p-5">
+      <div class="rotulo">${rotulo}</div>
+      <div class="mt-1 text-3xl font-extrabold ${cor}">${valor}</div>
+      <div class="mt-1 text-xs text-slate-500">${sub}</div>
+    </div>`;
+  $('numeros').innerHTML =
+    cartao('Turmas (vértices)', d.turmas.length, `${num(d.alunos)} alunos matriculados, ${num(d.alunos_em_varias)} em mais de uma`) +
+    cartao('Pares com aluno em comum', d.arestas.length, 'arestas do grafo') +
+    cartao('Choques na grade atual', num(d.atual.alunos_com_choque),
+      `alunos, em ${d.atual.choques.length} par${d.atual.choques.length === 1 ? '' : 'es'} de turmas`,
+      d.atual.alunos_com_choque ? 'text-poke-600' : 'text-emerald-600') +
+    cartao('Horários sem choque', melhor,
+      melhor === d.clique.tamanho ? `o mínimo possível (clique de ${d.clique.tamanho})` : `pelo menos ${d.clique.tamanho} (clique)`,
+      'text-emerald-600');
+
+  $('aviso').innerHTML = d.alunos_em_varias < 5 ? `
+    <div class="mt-4 rounded-xl bg-amber-50 p-4 text-sm text-amber-800 ring-1 ring-amber-200">
+      Quase nenhum aluno está em mais de uma turma, então não há o que colorir. A base deve ser de antes da
+      simulação por grade: clique em <b>Simular novo período</b>.
+    </div>` : '';
+}
+
+// ---------- grafo ----------
+
+function desenharModos() {
+  $('modos').innerHTML = Object.entries(MODOS).map(([id, nome]) => `
+    <button data-modo="${id}" class="rounded-lg px-3 py-1.5 transition ${estado.modo === id ? 'bg-white text-sigaa-800 shadow-sm' : 'text-slate-500 hover:text-sigaa-700'}">${nome}</button>`).join('');
+  $('modos').querySelectorAll('button').forEach(b => b.onclick = () => {
+    estado.modo = b.dataset.modo;
+    desenharTudo();
+  });
+}
+
+function desenharGrafo() {
+  const d = estado.dados, C = 300, R = 200;
+  // em volta de um círculo, na ordem do semestre do fluxo: turmas do mesmo
+  // semestre ficam juntas (são as que mais dividem alunos)
+  const ordem = [...d.turmas].sort((a, b) => (a.semestre ?? 99) - (b.semestre ?? 99) || a.codigo.localeCompare(b.codigo));
+  const pos = {};
+  ordem.forEach((t, i) => {
+    const ang = -Math.PI / 2 + i * 2 * Math.PI / ordem.length;
+    pos[t.codigo] = { x: C + R * Math.cos(ang), y: C + R * Math.sin(ang), cos: Math.cos(ang), sin: Math.sin(ang) };
+  });
+  const maxPeso = Math.max(1, ...d.arestas.map(a => a[2]));
+  const choques = choquesDoModo();
+  const sel = estado.selecionada;
+
+  const linhas = d.arestas.map(([u, v, p]) => {
+    const choque = choques.has(chave(u, v));
+    const ligada = sel && (u === sel || v === sel);
+    const opacidade = sel ? (ligada ? 0.9 : 0.07) : (choque ? 0.95 : 0.3);
+    return `<line x1="${pos[u].x}" y1="${pos[u].y}" x2="${pos[v].x}" y2="${pos[v].y}"
+      stroke="${choque ? '#dc2626' : '#475569'}" stroke-width="${(choque ? 2 : 1) + 5 * p / maxPeso}"
+      stroke-opacity="${opacidade}" ${choque ? 'stroke-dasharray="7 5"' : ''} stroke-linecap="round">
+      <title>${u} — ${v}: ${p} aluno${p === 1 ? '' : 's'} em comum${choque ? ' (CHOQUE)' : ''}</title></line>`;
+  }).join('');
+
+  const nos = ordem.map(t => {
+    const { x, y, cos, sin } = pos[t.codigo];
+    const h = horarioDe(t.codigo);
+    const apagado = sel && sel !== t.codigo && !d.arestas.some(([u, v]) => (u === sel && v === t.codigo) || (v === sel && u === t.codigo));
+    const lx = C + (R + 40) * cos, ly = C + (R + 40) * sin;
+    const ancora = cos > 0.3 ? 'start' : cos < -0.3 ? 'end' : 'middle';
+    const dy = sin > 0.3 ? 8 : sin < -0.3 ? -10 : 0;
+    return `<g class="cursor-pointer" data-turma="${t.codigo}" opacity="${apagado ? 0.3 : 1}">
+      <title>${esc(t.disciplina)} · ${h} (${descricao(h)})</title>
+      <circle cx="${x}" cy="${y}" r="25" fill="${corDe(h)}" stroke="${sel === t.codigo ? '#0c1d36' : '#fff'}" stroke-width="${sel === t.codigo ? 4 : 3}"/>
+      <text x="${x}" y="${y + 3.5}" text-anchor="middle" font-size="10" font-weight="700" fill="#fff" font-family="JetBrains Mono, monospace">${h}</text>
+      <text x="${lx}" y="${ly + dy}" text-anchor="${ancora}" font-size="12" font-weight="700" fill="#132b4d">${t.codigo}</text>
+      <text x="${lx}" y="${ly + dy + 13}" text-anchor="${ancora}" font-size="10" fill="#64748b">${t.semestre ? t.semestre + 'º sem · ' : ''}${t.matriculados} alunos</text>
+    </g>`;
+  }).join('');
+
+  $('grafo').innerHTML = `<g>${linhas}</g><g>${nos}</g>`;
+  $('grafo').querySelectorAll('[data-turma]').forEach(g => g.onclick = () => {
+    estado.selecionada = estado.selecionada === g.dataset.turma ? null : g.dataset.turma;
+    desenharGrafo();
+    desenharDetalhe();
+  });
+}
+
+function desenharDetalhe() {
+  const sel = estado.selecionada;
+  if (!sel) { $('detalhe').innerHTML = ''; return; }
+  const d = estado.dados, t = turma(sel), h = horarioDe(sel), choques = choquesDoModo();
+  const vizinhos = d.arestas.filter(([u, v]) => u === sel || v === sel)
+    .map(([u, v, p]) => ({ codigo: u === sel ? v : u, p, choque: choques.has(chave(u, v)) }))
+    .sort((a, b) => b.p - a.p);
+  $('detalhe').innerHTML = `
+    <div class="fade-in mb-4 rounded-xl bg-sigaa-50 p-4 ring-1 ring-sigaa-100">
+      <div class="flex items-start justify-between gap-3">
+        <div>
+          <span class="font-mono text-xs text-sigaa-700">${t.codigo}</span>
+          <div class="font-bold text-sigaa-900">${esc(t.disciplina)}</div>
+          <div class="text-xs text-slate-500">${esc(t.professor)} · ${t.matriculados} matriculados</div>
+        </div>
+        <button id="fechar" class="text-slate-400 hover:text-slate-600">✕</button>
+      </div>
+      <div class="mt-2 flex items-center gap-2 text-sm">
+        <span class="h-3 w-3 rounded-full" style="background:${corDe(h)}"></span>
+        <b class="font-mono">${h}</b><span class="text-slate-500">${descricao(h)}</span>
+      </div>
+      <div class="mt-3 rotulo">Grau ${vizinhos.length}: tem aluno em comum com</div>
+      <div class="mt-2 flex flex-wrap gap-1.5">
+        ${vizinhos.map(v => `<span class="inline-flex items-center gap-1.5 rounded-md px-2 py-0.5 text-xs ${v.choque ? 'bg-red-50 text-red-700 ring-1 ring-red-300' : 'bg-white text-slate-700 ring-1 ring-slate-200'}">
+          <span class="h-2 w-2 rounded-full" style="background:${corDe(horarioDe(v.codigo))}"></span>
+          <span class="font-mono">${v.codigo}</span> · ${v.p} aluno${v.p === 1 ? '' : 's'}${v.choque ? ' · choque' : ''}</span>`).join('') || '<span class="text-xs text-slate-500">ninguém: pode ficar em qualquer horário</span>'}
+      </div>
+    </div>`;
+  $('fechar').onclick = () => { estado.selecionada = null; desenharGrafo(); desenharDetalhe(); };
+}
+
+function desenharGrade() {
+  const d = estado.dados, modo = estado.modo;
+  const porHorario = {};
+  for (const t of d.turmas) (porHorario[horarioDe(t.codigo)] ||= []).push(t.codigo);
+  const linhas = d.horarios.filter(h => porHorario[h.codigo]).map(h => {
+    const codigos = porHorario[h.codigo].sort();
+    const alunos = modo === 'atual' ? (d.atual.alunos_por_horario[h.codigo] || 0) : 0;
+    const chips = codigos.map(c => {
+      const antes = d.atual.horario[c];
+      const mudou = modo !== 'atual' && antes !== h.codigo;
+      return chipTurma(c, mudou ? '!ring-amber-400 !bg-amber-50' : '') + (mudou ? `<span class="text-[10px] text-amber-700">era ${antes}</span>` : '');
+    }).join(' ');
+    return `<div class="flex gap-3 border-t border-slate-100 py-2.5 first:border-0">
+      <span class="mt-0.5 h-4 w-4 shrink-0 rounded" style="background:${corDe(h.codigo)}"></span>
+      <div class="min-w-0 flex-1">
+        <div class="flex flex-wrap items-baseline gap-x-2 text-sm">
+          <b class="font-mono">${h.codigo}</b><span class="text-xs text-slate-500">${h.descricao}</span>
+          ${alunos ? `<span class="rounded bg-red-50 px-1.5 text-xs font-semibold text-red-700">choque · ${alunos} aluno${alunos === 1 ? '' : 's'}</span>` : ''}
+        </div>
+        <div class="mt-1.5 flex flex-wrap items-center gap-1.5">${chips}</div>
+      </div>
+    </div>`;
+  }).join('');
+
+  const col = modo === 'atual' ? null : d.coloracoes[modo];
+  $('grade').innerHTML = `
+    <div class="rotulo">${modo === 'atual' ? `Grade atual · ${d.atual.horarios_usados} horários` : `Grade do ${col.nome} · ${col.cores} horários`}</div>
+    <div class="mt-2">${linhas}</div>
+    ${col ? `
+      <div class="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-xl bg-emerald-50 p-3 text-sm text-emerald-800 ring-1 ring-emerald-200">
+        <span>Nenhum choque. ${col.mudam} turma${col.mudam === 1 ? '' : 's'} mudam de horário.</span>
+        <button id="aplicar" class="botao">Aplicar esta grade</button>
+      </div>` : ''}`;
+  if (col) $('aplicar').onclick = e => comCarregando(e.currentTarget, async () => {
+    const r = await api('/api/horarios/aplicar', { method: 'POST', body: { algoritmo: modo } });
+    toast(`Grade do ${col.nome} aplicada: ${r.mudaram} turma${r.mudaram === 1 ? '' : 's'} mudaram de horário`);
+    estado.modo = 'atual';
+    await carregar();
+  });
+}
+
+// ---------- comparação ----------
+
+function desenharComparacao() {
+  const d = estado.dados;
+  const cols = ORDEM_ALGORITMOS.map(a => d.coloracoes[a]);
+  const melhor = Math.min(...cols.map(c => c.cores));
+  const empate = cols.every(c => c.cores === melhor);
+  const td = 'whitespace-nowrap px-3 py-2.5 text-right tabular-nums';
+  const linhas = [
+    `<tr class="border-t border-slate-100">
+      <td class="px-3 py-2.5"><div class="font-semibold">Horário atual</div><div class="text-xs text-slate-500">sorteado para cada turma</div></td>
+      <td class="${td}">${d.atual.horarios_usados}</td>
+      <td class="${td} ${d.atual.choques.length ? 'font-semibold text-poke-600' : ''}">${d.atual.choques.length}</td>
+      <td class="${td} ${d.atual.alunos_com_choque ? 'font-semibold text-poke-600' : ''}">${d.atual.alunos_com_choque}</td>
+      <td class="${td} text-slate-400">—</td><td class="${td} text-slate-400">—</td><td class="${td} text-slate-400">—</td><td class="${td} text-slate-400">—</td>
+    </tr>`,
+    ...cols.map(c => `<tr class="border-t border-slate-100">
+      <td class="px-3 py-2.5"><div class="whitespace-nowrap font-semibold">${c.nome} ${c.cores === melhor && !empate ? '<span class="ml-1 rounded bg-emerald-100 px-1.5 text-xs text-emerald-700">menos cores</span>' : ''}</div>
+        <div class="font-mono text-xs text-slate-500">${c.complexidade}</div></td>
+      <td class="${td} font-bold text-emerald-700">${c.cores}</td>
+      <td class="${td}">${c.choques}</td>
+      <td class="${td}">0</td>
+      <td class="${td}">${c.mudam}</td>
+      <td class="${td}">${num(c.custo.vertices)}</td>
+      <td class="${td}">${num(c.custo.arestas)}</td>
+      <td class="${td}">${c.tempo_ms.toFixed(3).replace('.', ',')} ms</td>
+    </tr>`),
+  ];
+  const k = d.clique.tamanho;
+  const otimo = melhor === k;
+  $('comparacao').innerHTML = `
+    <div class="overflow-x-auto">
+      <table class="w-full min-w-[720px] text-sm">
+        <thead><tr class="text-xs uppercase tracking-wide text-slate-500">
+          <th class="px-3 py-2 text-left font-semibold"></th>
+          <th class="px-3 py-2 text-right font-semibold">Horários</th>
+          <th class="px-3 py-2 text-right font-semibold">Pares em choque</th>
+          <th class="px-3 py-2 text-right font-semibold">Alunos com choque</th>
+          <th class="px-3 py-2 text-right font-semibold">Turmas que mudam</th>
+          <th class="px-3 py-2 text-right font-semibold">Vértices visitados</th>
+          <th class="px-3 py-2 text-right font-semibold">Arestas olhadas</th>
+          <th class="px-3 py-2 text-right font-semibold">Tempo</th>
+        </tr></thead>
+        <tbody>${linhas.join('')}</tbody>
+      </table>
+    </div>
+    <div class="mt-4 rounded-xl p-4 text-sm ${otimo ? 'bg-emerald-50 text-emerald-900 ring-1 ring-emerald-200' : 'bg-slate-50 text-slate-700 ring-1 ring-slate-200'}">
+      <div class="flex flex-wrap items-center gap-1.5">
+        <b>Maior clique: ${k} turma${k === 1 ? '' : 's'}</b>
+        ${d.clique.turmas.map(c => chipTurma(c)).join('')}
+        <span class="text-xs text-slate-500">(Bron-Kerbosch: ${num(d.clique.custo.vertices)} chamadas)</span>
+      </div>
+      <p class="mt-2">
+        Todas têm aluno em comum duas a duas, então qualquer grade sem choque precisa de pelo menos ${k} horários.
+        ${otimo ? `A heurística usou exatamente ${k}: <b>é o ótimo</b>, não dá para fazer com menos.`
+                : `A melhor heurística usou ${melhor}: o ótimo está entre ${k} e ${melhor}.`}
+      </p>
+    </div>`;
+}
+
+// ---------- choques ----------
+
+function desenharChoques() {
+  const d = estado.dados;
+  if (!d.atual.choques.length) {
+    $('choques').innerHTML = '<div class="rounded-xl bg-emerald-50 p-4 text-sm text-emerald-800 ring-1 ring-emerald-200">Nenhum choque na grade atual 🎉</div>';
+    return;
+  }
+  $('choques').innerHTML = `<div class="divide-y divide-slate-100">${d.atual.choques.map(([u, v, p]) => {
+    const a = turma(u), b = turma(v);
+    return `<div class="flex items-center gap-3 py-2.5">
+      <div class="min-w-0 flex-1 text-sm">
+        <div class="truncate"><span class="font-mono text-xs text-slate-500">${u}</span> ${esc(a.disciplina)} <span class="font-mono text-xs text-slate-400">${a.horario}</span></div>
+        <div class="truncate"><span class="font-mono text-xs text-slate-500">${v}</span> ${esc(b.disciplina)} <span class="font-mono text-xs text-slate-400">${b.horario}</span></div>
+      </div>
+      <span class="shrink-0 rounded-lg bg-red-50 px-2 py-1 text-xs font-semibold text-red-700">${p} aluno${p === 1 ? '' : 's'}</span>
+    </div>`;
+  }).join('')}</div>`;
+}
+
+// ---------- grade de um aluno ----------
+
+function desenharExemplos() {
+  const ex = estado.dados.exemplos;
+  $('exemplos').innerHTML = ex.length ? `<span class="self-center text-xs text-slate-500">Com choque:</span>` + ex.map(a => `
+    <button data-m="${a.matricula}" class="flex items-center gap-2 rounded-full bg-white py-0.5 pl-0.5 pr-3 text-xs ring-1 ring-slate-200 hover:ring-sigaa-500">
+      ${avatar(a, 'h-6 w-6')}<span>${esc(a.nome.split(' ')[0])}</span><span class="font-mono text-slate-400">${a.matricula}</span>
+    </button>`).join('') : '';
+  $('exemplos').querySelectorAll('[data-m]').forEach(b => b.onclick = () => {
+    $('matricula').value = b.dataset.m;
+    verAluno();
+  });
+}
+
+async function verAluno() {
+  const alvo = $('aluno');
+  try {
+    const r = await api(`/api/horarios/aluno/${encodeURIComponent($('matricula').value.trim())}`);
+    const a = r.aluno;
+    const celula = g => {
+      const choque = g.chocam_com.length;
+      return `<td class="px-2 py-2 align-top ${choque ? 'bg-red-50' : ''}">
+        <div class="flex items-center gap-1.5"><span class="h-2.5 w-2.5 rounded-full" style="background:${corDe(g.horario)}"></span><b class="font-mono text-xs">${g.horario}</b></div>
+        <div class="text-[11px] text-slate-500">${descricao(g.horario)}</div>
+        ${choque ? `<div class="mt-0.5 text-[11px] font-semibold text-red-700">choca com ${g.chocam_com.join(', ')}</div>` : ''}
+      </td>`;
+    };
+    const total = nome => r.turmas.filter(t => t.grades[nome].chocam_com.length).length;
+    alvo.innerHTML = `
+      <div class="fade-in flex items-center gap-3">
+        ${avatar(a, 'h-12 w-12')}
+        <div class="min-w-0">
+          <div class="truncate font-bold text-sigaa-900">${esc(a.nome)}</div>
+          <div class="text-xs text-slate-500"><span class="font-mono">${a.matricula}</span> · ${esc(a.curso)} · ${a.semestre}º semestre</div>
+        </div>
+      </div>
+      ${r.turmas.length < 2 ? `<p class="mt-3 text-sm text-slate-500">Matriculado em ${r.turmas.length} turma${r.turmas.length === 1 ? '' : 's'}: não tem como ter choque.</p>` : `
+      <div class="mt-3 overflow-x-auto">
+        <table class="w-full min-w-[480px] text-sm">
+          <thead><tr class="text-left text-xs uppercase tracking-wide text-slate-500">
+            <th class="px-2 py-1.5 font-semibold">Turma</th>
+            ${Object.entries(MODOS).map(([id, nome]) => `<th class="px-2 py-1.5 font-semibold">${nome}${total(id) ? ` <span class="text-red-600">· ${total(id)} turmas com choque</span>` : ''}</th>`).join('')}
+          </tr></thead>
+          <tbody>${r.turmas.map(t => `<tr class="border-t border-slate-100">
+            <td class="px-2 py-2 align-top"><div class="font-mono text-xs text-slate-500">${t.codigo}</div><div class="text-xs font-medium">${esc(t.disciplina)}</div></td>
+            ${Object.keys(MODOS).map(id => celula(t.grades[id])).join('')}
+          </tr>`).join('')}</tbody>
+        </table>
+      </div>`}`;
+  } catch (erro) {
+    alvo.innerHTML = `<div class="rounded-xl bg-red-50 p-3 text-sm text-red-700">${esc(erro.message)}</div>`;
+  }
+}
+
+// ---------- tudo ----------
+
+function desenharTudo() {
+  desenharNumeros();
+  desenharModos();
+  desenharGrafo();
+  desenharDetalhe();
+  desenharGrade();
+  desenharComparacao();
+  desenharChoques();
+  desenharExemplos();
+}
+
+async function carregar() {
+  estado.dados = await api('/api/horarios');
+  if (estado.selecionada && !turma(estado.selecionada)) estado.selecionada = null;
+  desenharTudo();
+  if ($('matricula').value.trim()) verAluno();
+}
+
+$('form-aluno').onsubmit = e => { e.preventDefault(); verAluno(); };
+$('simular').onclick = e => comCarregando(e.currentTarget, async () => {
+  const r = await api('/api/pedidos/simular', { method: 'POST' });
+  toast(`Novo período simulado: ${num(r.pedidos)} pedidos`);
+  await carregar();
+});
+$('sortear').onclick = e => comCarregando(e.currentTarget, async () => {
+  await api('/api/horarios/sortear', { method: 'POST' });
+  estado.modo = 'atual';
+  toast('Horários sorteados de novo');
+  await carregar();
+});
+
+carregar();
+</script>
+{% endblock %}

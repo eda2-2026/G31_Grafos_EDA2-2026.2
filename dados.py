@@ -251,22 +251,56 @@ def inicio_periodo_matricula():
     return datetime(ANO_ATUAL, 7 if SEMESTRE_ATUAL == 2 else 2, 20, 8, 0, 0)
 
 
-def gerar_pedidos(alunos, turmas, proximo_id=1, fator=(1.4, 3.0), pode_pedir=None):
+FRACAO_GRADE = 0.5  # metade dos pedidos vem de alunos pedindo a grade inteira
+
+
+def pedidos_por_grade(alunos, turmas, grade, meta):
+    """Alunos que pedem várias turmas de uma vez: cada um pede o que `grade`
+    devolve para ele (só o que tem turma aberta). Sorteia alunos até juntar
+    `meta` pedidos. Devolve {código da turma: [alunos]}."""
+    abertas = {t["codigo"] for t in turmas}
+    fixas = {a["matricula"] for a in ALUNOS_FIXOS}
+    por_turma = {c: [] for c in abertas}
+    total = 0
+    for aluno in random.sample(alunos, len(alunos)):
+        if total >= meta:
+            break
+        if aluno["matricula"] in fixas:
+            continue
+        for codigo in set(grade(aluno)) & abertas:
+            por_turma[codigo].append(aluno)
+            total += 1
+    return por_turma
+
+
+def gerar_pedidos(alunos, turmas, proximo_id=1, fator=(1.4, 3.0), pode_pedir=None, grade=None):
     """Simula o período de matrícula: cada turma recebe mais pedidos do que
     vagas (entre 1,4x e 3x), de alunos sorteados, em horários espalhados por
     3 dias. Cada pedido tem um timestamp único - é o último critério de
     desempate, então não pode haver dois iguais.
 
     pode_pedir(aluno, codigo): se vier, quem não pode cursar a disciplina
-    (falta pré-requisito ou já passou) não pede."""
+    (falta pré-requisito ou já passou) não pede.
+
+    grade(aluno): se vier, parte dos pedidos (FRACAO_GRADE) vem de alunos que
+    pedem a grade do semestre inteira, como na matrícula de verdade. Sem isso
+    cada turma sorteia seus alunos entre todos, e quase ninguém cai em duas
+    turmas - aí não existe choque de horário para resolver."""
     inicio = inicio_periodo_matricula()
     pedidos = []
     usados = set()
     fixas = {a["matricula"] for a in ALUNOS_FIXOS}
+    demanda = {t["codigo"]: int(t["vagas"] * random.uniform(*fator)) for t in turmas}
+    da_grade = {}
+    if grade is not None:
+        da_grade = pedidos_por_grade(alunos, turmas, grade, sum(demanda.values()) * FRACAO_GRADE)
     for turma in turmas:
-        qtd = int(turma["vagas"] * random.uniform(*fator))
-        escolhidos = [a for a in random.sample(alunos, qtd) if a["matricula"] not in fixas
-                      and (pode_pedir is None or pode_pedir(a, turma["codigo"]))]
+        escolhidos = list(da_grade.get(turma["codigo"], []))
+        ja = {a["matricula"] for a in escolhidos}
+        qtd = max(0, demanda[turma["codigo"]] - len(escolhidos))
+        escolhidos += [a for a in random.sample(alunos, qtd)
+                       if a["matricula"] not in fixas and a["matricula"] not in ja
+                       and (pode_pedir is None or pode_pedir(a, turma["codigo"]))]
         escolhidos += [a for a in ALUNOS_FIXOS if turma["codigo"] in a["turmas"]]
         for aluno in escolhidos:
             segundos = random.randint(0, 3 * 24 * 3600)

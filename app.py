@@ -14,6 +14,7 @@ from flask import Flask, abort, jsonify, render_template, request
 import benchmark_arvores
 import curriculo
 import dados
+import horarios
 from busca import Base
 from dados import cpf_valido, eh_formando, semestre_cursando, so_digitos
 from fila import ErroFila, FilaTurma
@@ -66,7 +67,8 @@ def carregar():
         pedidos = dados.carregar_pedidos()
         eventos = dados.carregar_eventos()
     else:
-        pedidos = dados.gerar_pedidos(alunos, turmas, pode_pedir=pode_pedir)
+        pedidos = dados.gerar_pedidos(alunos, turmas, pode_pedir=pode_pedir,
+                                      grade=grade_do_semestre)
         dados.salvar_pedidos(pedidos)
         eventos = []
         dados.salvar_eventos(eventos)
@@ -102,6 +104,16 @@ def pode_pedir(aluno, codigo):
     if not HISTORICOS.do_curso(aluno) or codigo not in FLUXO.info:
         return True
     return FLUXO.pode_cursar(codigo, HISTORICOS.aprovadas(aluno))
+
+
+def grade_do_semestre(aluno):
+    """O que um aluno do curso pede de uma vez no período: o 1º semestre do
+    plano dele, na ordem do fluxograma (é o que a maioria dos alunos faz)."""
+    h = HISTORICOS.de(aluno)
+    if h is None:
+        return []
+    plano = FLUXO.planejar(h["aprovadas"], prioridade="fluxo")
+    return plano["semestres"][0] if plano["semestres"] else []
 
 
 def conferir_pre_requisitos(matricula, codigo):
@@ -224,6 +236,12 @@ def pagina_fluxo():
                            exemplo=dados.ALUNOS_FIXOS[0]["matricula"])
 
 
+@app.route("/horarios")
+def pagina_horarios():
+    return render_template("horarios.html", ativo="horarios",
+                           exemplo=dados.ALUNOS_FIXOS[0]["matricula"])
+
+
 @app.route("/corrida")
 def pagina_corrida():
     return render_template("corrida.html", ativo="corrida", algoritmos=ALGORITMOS,
@@ -342,7 +360,7 @@ def api_fila_acao(codigo, acao):
 def api_simular_periodo():
     with trava:
         Estado.pedidos = dados.gerar_pedidos(Estado.base.alunos(), Estado.turmas,
-                                             pode_pedir=pode_pedir)
+                                             pode_pedir=pode_pedir, grade=grade_do_semestre)
         dados.salvar_pedidos(Estado.pedidos)
         recomecar_filas()
     return jsonify({"pedidos": len(Estado.pedidos)})
@@ -359,7 +377,8 @@ def api_gerar_base():
         alunos = dados.gerar_alunos(qtd)
         dados.salvar_alunos(alunos)
         Estado.base = Base(alunos)
-        Estado.pedidos = dados.gerar_pedidos(alunos, Estado.turmas, pode_pedir=pode_pedir)
+        Estado.pedidos = dados.gerar_pedidos(alunos, Estado.turmas, pode_pedir=pode_pedir,
+                                             grade=grade_do_semestre)
         dados.salvar_pedidos(Estado.pedidos)
         recomecar_filas()
         Estado.carregado_em = time.perf_counter() - inicio
@@ -667,6 +686,103 @@ def api_testar_pre_requisito():
 
 def caminho_do_zero(fluxo):
     return fluxo.planejar(set())["caminho_critico"]
+
+
+# ---- choque de horários (coloração do grafo de conflitos) ----
+
+def montar_grade():
+    """Grafo de conflitos com os matriculados de agora (muda a cada
+    trancamento ou pedido, então é montado a cada consulta: 16 turmas)."""
+    return horarios.GradeHorarios(Estado.turmas, {c: f.matriculados.keys()
+                                                  for c, f in Estado.filas.items()})
+
+
+@app.get("/api/horarios")
+def api_horarios():
+    """O grafo de conflitos, os choques da grade atual, a grade nova de cada
+    algoritmo de coloração e o limite inferior (clique máximo)."""
+    grade = montar_grade()
+    atual = grade.horarios_atuais()
+    choques = grade.choques(atual)
+    por_aluno = grade.choques_por_aluno(atual)
+    # alunos com mais choques primeiro, para servir de exemplo na tela
+    exemplos = []
+    for m in sorted(por_aluno, key=lambda m: (-por_aluno[m], m))[:6]:
+        aluno = Estado.base.por_matricula(m)[0]
+        if aluno:
+            exemplos.append({**aluno_json(aluno), "choques": por_aluno[m]})
+    usados = sorted(set(horarios.HORARIOS) | set(atual.values()),
+                    key=lambda h: (h not in horarios.HORARIOS,
+                                   horarios.HORARIOS.index(h) if h in horarios.HORARIOS else 0, h))
+    return jsonify({
+        "turmas": [{
+            **t,
+            "matriculados": len(Estado.filas[t["codigo"]].matriculados),
+            "grau": grade.grafo.grau_saida(t["codigo"]),
+            "semestre": FLUXO.info[t["codigo"]]["semestre"] if t["codigo"] in FLUXO.info else None,
+        } for t in Estado.turmas],
+        "arestas": [[u, v, p] for u, v, p in grade.grafo.arestas()],
+        "alunos": len(grade.turmas_do_aluno),
+        "alunos_em_varias": sum(1 for c in grade.turmas_do_aluno.values() if len(c) > 1),
+        "atual": {
+            "horario": atual,
+            "horarios_usados": len(set(atual.values())),
+            "choques": [[u, v, p] for u, v, p in sorted(choques, key=lambda a: -a[2])],
+            "alunos_com_choque": len(por_aluno),
+            "alunos_por_horario": grade.alunos_com_choque_por_horario(atual),
+        },
+        "coloracoes": {a: grade.colorir(a) for a in horarios.ALGORITMOS},
+        "clique": grade.limite_inferior(),
+        "horarios": [{"codigo": h, "descricao": horarios.descrever(h)} for h in usados],
+        "exemplos": exemplos,
+    })
+
+
+@app.get("/api/horarios/aluno/<matricula>")
+def api_horarios_aluno(matricula):
+    """A grade de um aluno: o horário de cada turma dele hoje e nas grades
+    novas, e com quais das outras turmas dele cada uma choca."""
+    aluno = Estado.base.por_matricula(so_digitos(matricula))[0]
+    if aluno is None:
+        return jsonify({"erro": "Aluno não encontrado."}), 404
+    grade = montar_grade()
+    grades = {"atual": grade.horarios_atuais(),
+              **{a: grade.colorir(a)["horario"] for a in horarios.ALGORITMOS}}
+    turmas = grade.do_aluno(aluno["matricula"], grades)
+    info = {t["codigo"]: t for t in Estado.turmas}
+    for t in turmas:
+        t["disciplina"] = info[t["codigo"]]["disciplina"]
+        t["professor"] = info[t["codigo"]]["professor"]
+    return jsonify({
+        "aluno": aluno_json(aluno),
+        "turmas": turmas,
+        "solicitacoes": len(solicitacoes_do_aluno(aluno["matricula"])),
+    })
+
+
+@app.post("/api/horarios/aplicar")
+def api_horarios_aplicar():
+    """Troca o horário das turmas pelo da grade colorida e salva."""
+    corpo = request.get_json(force=True)
+    algoritmo = corpo.get("algoritmo")
+    if algoritmo not in horarios.ALGORITMOS:
+        return jsonify({"erro": "Algoritmo desconhecido."}), 400
+    with trava:
+        nova = montar_grade().colorir(algoritmo)
+        for t in Estado.turmas:
+            t["horario"] = nova["horario"][t["codigo"]]
+        dados.salvar_turmas(Estado.turmas)
+    return jsonify({"mudaram": nova["mudam"], "cores": nova["cores"]})
+
+
+@app.post("/api/horarios/sortear")
+def api_horarios_sortear():
+    """Volta ao jeito antigo: cada turma com um horário sorteado."""
+    with trava:
+        for t in Estado.turmas:
+            t["horario"] = random.choice(dados.HORARIOS)
+        dados.salvar_turmas(Estado.turmas)
+    return jsonify({"ok": True})
 
 
 carregar()
